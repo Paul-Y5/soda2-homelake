@@ -1,0 +1,50 @@
+from homelake.models import ChangeKind
+from homelake.schema import decide, diff_schemas
+from homelake.schema.policy import Decision
+
+BASE = [("id", "INTEGER"), ("name", "VARCHAR")]
+
+
+def kinds(changes):
+    return [c.kind for c in changes]
+
+
+def test_no_change():
+    assert diff_schemas(BASE, BASE) == []
+
+
+def test_add_column_evolves():
+    new = [*BASE, ("email", "VARCHAR")]
+    changes = diff_schemas(BASE, new)
+    assert kinds(changes) == [ChangeKind.ADD_COLUMN]
+    plan = decide(BASE, changes, new)
+    assert plan.decision is Decision.EVOLVE
+    assert plan.merged == new
+
+
+def test_widen_type():
+    changes = diff_schemas(BASE, [("id", "BIGINT"), ("name", "VARCHAR")])
+    assert kinds(changes) == [ChangeKind.WIDEN_TYPE]
+
+
+def test_incompatible_type_quarantines():
+    new = [("id", "DATE"), ("name", "VARCHAR")]
+    plan = decide(BASE, diff_schemas(BASE, new), new)
+    assert plan.decision is Decision.QUARANTINE
+
+
+def test_drop_keeps_column():
+    new = [("id", "INTEGER")]
+    plan = decide(BASE, diff_schemas(BASE, new), new)
+    assert plan.decision is Decision.EVOLVE
+    assert ("name", "VARCHAR") in plan.merged
+
+
+def test_reorder():
+    assert kinds(diff_schemas(BASE, list(reversed(BASE)))) == [ChangeKind.REORDER]
+
+
+def test_rename_is_drop_plus_add_in_baseline():
+    # INNOVATE(#4): once rename detection exists, this should become [RENAME].
+    changes = diff_schemas(BASE, [("id", "INTEGER"), ("full_name", "VARCHAR")])
+    assert sorted(kinds(changes)) == sorted([ChangeKind.ADD_COLUMN, ChangeKind.DROP_COLUMN])
