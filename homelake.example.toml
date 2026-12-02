@@ -1,0 +1,25 @@
+# Source declarations. Copy to homelake.toml.
+# mode = "ingest"   -> materialized into Parquet (schema evolution + compaction apply)
+# mode = "federate" -> queried in place (always fresh, no copy)
+# INNOVATE(#7): the same source can be declared both ways to compare latency/freshness.
+
+[sources.sales_csv]
+kind = "csv"
+uri = "data/raw/sales/*.csv"
+mode = "ingest"
+
+[sources.events_json]
+kind = "json"
+uri = "data/raw/events/**/*.json"
+mode = "ingest"
+
+[sources.products_parquet]
+kind = "parquet"
+uri = "data/raw/products/*.parquet"
+mode = "federate"
+
+[sources.crm]
+kind = "postgres"
+uri = "postgresql://homelake:homelake@localhost:5432/homelake"
+mode = "federate"
+options = { tables = ["public.customers"] }

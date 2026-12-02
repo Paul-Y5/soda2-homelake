@@ -63,6 +63,36 @@ Compaction must run **without disrupting active SQL queries**.
 | [docs/HW02.pdf](docs/HW02.pdf) | Assignment brief (Option B) |
 | [docs/state-of-art.md](docs/state-of-art.md) | Literature review and innovation opportunities |
 | [docs/architecture.md](docs/architecture.md) | Baseline architecture, components and experiments |
+| [docs/platform.md](docs/platform.md) | Demo platform: integrated SQL, CLI + Studio, demo script |
+
+## Project Structure
+
+```
+src/homelake/
+  connectors/   one connector per format (CSV, JSON, Parquet, PostgreSQL; stretch: Excel, API, XML, PDF, Avro, ORC)
+  schema/       schema change detection + policy (accept / evolve / quarantine)
+  ingestion/    raw -> bronze -> staging -> commit; source monitor
+  catalog/      PostgreSQL transaction log (schema.sql)
+  storage/      local folder or S3 (RustFS)
+  query/        unified SQL over pinned snapshots + federated sources
+  compaction/   scorer, bin-packing, compactor, GC
+  platform/     CLI (`homelake`) + HomeLake Studio (Streamlit)
+experiments/    E1–E4 scripts and data generator
+tests/
+```
+
+Code comments mark where the research goes:
+`INNOVATE(#n)` is a contribution (n = idea number in [state-of-art](docs/state-of-art.md#gaps--innovation-opportunities-for-homelake)), `EXPLORE` is an open question or alternative to test, and `TODO` is plain implementation work.
+
+## Quick Start
+
+```bash
+docker compose up -d                    # PostgreSQL (catalog) + RustFS
+uv sync --extra dev                     # or: pip install -e '.[dev]'
+cp homelake.example.toml homelake.toml
+uv run pytest
+uv run homelake sources
+```
 
 ## Future Vision
 

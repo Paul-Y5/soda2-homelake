@@ -1,0 +1,31 @@
+# Local infrastructure for HomeLake.
+#   docker compose up -d
+# PostgreSQL = catalog (transaction log) + relational source.
+# RustFS     = S3-compatible object store (lake storage).
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${PG_USER:-homelake}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-homelake}
+      POSTGRES_DB: ${PG_DB:-homelake}
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Catalog tables are created on first boot.
+      - ./src/homelake/catalog/schema.sql:/docker-entrypoint-initdb.d/01-catalog.sql:ro
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-homelake}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-homelake123}
+    ports: ["9000:9000", "9001:9001"]
+    volumes:
+      - lakedata:/data
+    # EXPLORE: spike — confirm DuckDB httpfs globbing + multipart writes work against RustFS
+    # (open decision in docs/architecture.md). Fallback: local filesystem store.
+
+volumes:
+  pgdata:
+  lakedata:

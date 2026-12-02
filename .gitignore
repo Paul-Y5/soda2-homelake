@@ -57,3 +57,8 @@ data/output/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# HomeLake
+homelake.toml
+experiments/results/
+data/
