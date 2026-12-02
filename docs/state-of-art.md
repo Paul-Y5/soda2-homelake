@@ -86,9 +86,3 @@ Each opportunity maps to an Option B requirement and to a measurable experiment.
 | 7 | **Query-in-place federation via DuckDB** (Parquet/CSV/JSON native, PostgreSQL scanner, S3 via httpfs) vs. ingest-to-Parquet; compare both. | PolyWeb, Hermes, Calcite | Unified SQL | Latency and freshness: federated vs. materialized. |
 
 **Suggested core for the assignment:** ideas 1, 3, 4 and 7, with 2 and 5 as extensions. Ideas 1–4 are the clearest academic contributions and are directly testable.
-
-## Next steps
-
-- [ ] Read full text of: OCF-HP, OMSS, Uncovering the evolution history of data lakes, NoSQL schema evolution at scale, Raven.
-- [ ] Add Iceberg spec, Delta Lake paper and the Lakehouse CIDR paper as formal references.
-- [ ] Confirm each venue/year before using in the report.
