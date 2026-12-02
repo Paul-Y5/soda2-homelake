@@ -1,0 +1,40 @@
+"""Connector contract: every source format implements discover() + relation()."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+import duckdb
+
+from homelake.models import Schema, SourceSpec
+
+
+@dataclass
+class SourceItem:
+    """One unit the monitor can detect as new/changed (a file, a table, an API page)."""
+
+    key: str  # path, table name, URL
+    fingerprint: str  # etag / mtime+size / max(updated_at) — used to detect change
+
+
+class Connector(ABC):
+    kind: str = ""
+
+    def __init__(self, spec: SourceSpec):
+        self.spec = spec
+
+    @abstractmethod
+    def discover(self) -> list[SourceItem]:
+        """List items currently in the source."""
+
+    @abstractmethod
+    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
+        """A DuckDB relation over one item. Used both for ingestion and for federation."""
+
+    def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:
+        rel = self.relation(con, item)
+        return list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
+
+    # EXPLORE: semi-structured sources (JSON, XML, API) — infer schema from a sample
+    # vs. full scan; nested structs flattened or kept as STRUCT? Affects schema evolution.

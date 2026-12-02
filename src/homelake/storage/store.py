@@ -1,0 +1,94 @@
+"""Object storage. Files are immutable and named by UUID; never overwritten.
+
+Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommitted writes)
+"""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Protocol
+
+from homelake.config import Settings
+from homelake.models import Layer
+
+
+def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = False) -> str:
+    prefix = "_staging/" if staging else ""
+    part = f"{partition}/" if partition else ""
+    return f"{prefix}{layer.value}/{dataset}/{part}{uuid.uuid4().hex}.parquet"
+
+
+class ObjectStore(Protocol):
+    def url(self, key: str) -> str:
+        """URL DuckDB can read (local path or s3://bucket/key)."""
+
+    def list(self, prefix: str) -> list[tuple[str, int]]:
+        """(key, size_bytes) under prefix."""
+
+    def move(self, src: str, dst: str) -> None: ...
+
+    def delete(self, keys: list[str]) -> None: ...
+
+
+class LocalStore:
+    """Folder-backed store, for tests and offline demos."""
+
+    def __init__(self, root: str):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def url(self, key: str) -> str:
+        p = self.root / key
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return str(p)
+
+    def list(self, prefix: str) -> list[tuple[str, int]]:
+        base = self.root / prefix
+        if not base.exists():
+            return []
+        return [
+            (str(p.relative_to(self.root)), p.stat().st_size)
+            for p in base.rglob("*")
+            if p.is_file()
+        ]
+
+    def move(self, src: str, dst: str) -> None:
+        (self.root / src).rename(self.url(dst))
+
+    def delete(self, keys: list[str]) -> None:
+        for k in keys:
+            (self.root / k).unlink(missing_ok=True)
+
+
+class S3Store:
+    """RustFS / MinIO / AWS S3 via boto3 (DuckDB reads through httpfs)."""
+
+    def __init__(self, s: Settings):
+        import boto3
+
+        self.bucket = s.s3_bucket
+        self.s3 = boto3.client(
+            "s3",
+            endpoint_url=f"http://{s.s3_endpoint}",
+            aws_access_key_id=s.s3_access_key,
+            aws_secret_access_key=s.s3_secret_key,
+        )
+
+    def url(self, key: str) -> str:
+        return f"s3://{self.bucket}/{key}"
+
+    def list(self, prefix: str) -> list[tuple[str, int]]:
+        raise NotImplementedError  # TODO: paginate list_objects_v2
+
+    def move(self, src: str, dst: str) -> None:
+        # S3 has no rename: copy + delete. Not atomic — that is fine, because
+        # visibility is decided by the catalog commit, not by the object path.
+        raise NotImplementedError  # TODO
+
+    def delete(self, keys: list[str]) -> None:
+        raise NotImplementedError  # TODO: delete_objects in batches of 1000
+
+
+def make_store(s: Settings) -> ObjectStore:
+    return S3Store(s) if s.store == "s3" else LocalStore(s.local_root)
