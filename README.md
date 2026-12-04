@@ -15,14 +15,15 @@ The focus is on **data management, integration, organization, updates and optimi
 ### 1. Heterogeneous sources and formats
 Support for different data formats and sources:
 
-| Category | Targets |
-|---|---|
-| Structured / semi-structured files | CSV, JSON, XML, Parquet, Avro, ORC |
-| Tabular documents | Excel |
-| Documents | PDF |
-| Relational databases | e.g. PostgreSQL |
-| Object stores | e.g. RustFS, MinIO, Amazon S3 |
-| APIs | REST / HTTP sources |
+| Category | Targets | How |
+|---|---|---|
+| Structured / semi-structured files | CSV, JSON, Parquet, Avro | DuckDB native readers |
+| | XML, ORC | thin adapters (`xml.etree`, `pyarrow.orc`) |
+| Tabular documents | Excel | DuckDB `read_xlsx` |
+| Documents | PDF | one row per page: `(file, page, text)` |
+| Relational databases | PostgreSQL | DuckDB `postgres` scanner |
+| Object stores | RustFS (S3-compatible) | DuckDB `httpfs`; fallback: local folder |
+| APIs | REST / JSON | `httpx` → Arrow |
 
 ### 2. Unified SQL
 Integrated SQL querying across all sources, including joins between different formats and systems.
@@ -42,7 +43,7 @@ Compaction must run **without disrupting active SQL queries**.
 - **DuckDB**: unified SQL query engine
 - **Parquet**: lakehouse storage format
 - **PostgreSQL**: relational source and metadata
-- **RustFS**: S3-compatible object store (Apache 2.0; replaces MinIO, whose open-source edition is no longer maintained)
+- **RustFS**: S3-compatible object store (Apache 2.0; replaces MinIO, whose open-source edition is no longer maintained). A local folder is the fallback.
 
 ## Principles
 
@@ -63,7 +64,7 @@ Compaction must run **without disrupting active SQL queries**.
 | [docs/HW02.pdf](docs/HW02.pdf) | Assignment brief (Option B) |
 | [docs/state-of-art.md](docs/state-of-art.md) | Literature review and innovation opportunities |
 | [docs/architecture.md](docs/architecture.md) | Baseline architecture, components and experiments |
-| [docs/platform.md](docs/platform.md) | Demo platform: integrated SQL, CLI + Studio, demo script |
+| [docs/platform.md](docs/platform.md) | Demo platform: integrated SQL, CLI first then a minimal web Studio, demo script |
 
 ## Project Structure
 
@@ -96,9 +97,20 @@ uv run homelake sources
 
 `src/homelake/catalog/schema.sql` only runs when the PostgreSQL volume is first created. After changing it, recreate the catalog with `docker compose down -v && docker compose up -d` (this wipes the catalog).
 
-## Future Vision
+## Scope
 
-HomeLake could later be adapted to a **Smart Home** setting, with data from sensors, energy use, temperature, humidity and devices. This is **out of scope** for the current assignment.
+Budget: about 20 h per student (40 h in total), including the report and the presentation.
+
+**Core** (covers every point of the brief):
+- All formats and sources in the table above, each as a thin connector.
+- Automatic schema change detection on ingest, with classification and quarantine (#4) and a queryable version history (#6).
+- A compaction daemon that monitors partitions, scores them by small files × reads (#2), bin-packs to a target Parquet size (#3) and commits under snapshot isolation (#1).
+- Integrated SQL over ingested and federated sources, the catalog as SQL (`hl.*`) and time travel (`AS OF`), through the CLI (built first).
+- Experiments E1–E4.
+
+**Possible if time:** a minimal web Studio (SQL, Sources & schema, Compaction tabs); federated vs ingested comparison (#7); DuckLake comparison on E3.
+
+**Future work:** source monitor (polling or S3 events); lazy vs eager schema migration (#5); rename detection; adaptive target file size; incremental ingestion; PDF table extraction; a **Smart Home** setting (sensors, energy, temperature, humidity, devices).
 
 ## License
 

@@ -1,39 +1,39 @@
 # Architecture
 
-> **Status:** proposal (2026-11-25). Not implemented yet.
+> **Status:** proposal (2026-11-25), scope cut on 2026-12-04. Catalog implemented (PR #1); the rest in progress.
 
 ## Goal
 
-A small lakehouse where **DuckDB** runs unified SQL over immutable **Parquet** files in **RustFS** (S3). A **PostgreSQL** catalog acts as the transaction log. We build the three core mechanisms ourselves:
+A small lakehouse where **DuckDB** runs unified SQL over immutable **Parquet** files in **RustFS** (S3), with a local folder as fallback. A **PostgreSQL** catalog acts as the transaction log. We build the three core mechanisms ourselves:
 
 1. **Schema evolution:** detect schema changes and adapt ingestion and queries.
 2. **Small-file compaction:** a background middleware that merges small files into optimally sized Parquet files.
 3. **Snapshot isolation:** compaction never disrupts active queries.
 
-DuckLake / Delta are used only as a **baseline for comparison**.
+DuckLake / Delta are compared **qualitatively** in the report. A measured DuckLake comparison on E3 is possible if time.
 
 ![HomeLake architecture](architecture.svg)
 
-Source: [`architecture.drawio`](architecture.drawio).
+Source: [`architecture.drawio`](architecture.drawio). The diagram shows the full design; the source Monitor is future work.
 
 ## Components
 
 | Component | Role |
 |---|---|
-| **Storage (RustFS)** | Immutable Parquet files named by UUID, laid out as `{bronze\|silver\|gold}/{dataset}/{partition}/`. Files are never overwritten. |
+| **Storage (RustFS; local folder fallback)** | Immutable Parquet files named by UUID, laid out as `{bronze\|silver\|gold}/{dataset}/{partition}/`. Files are never overwritten. |
 | **Catalog (PostgreSQL)** | Datasets, sources, schema versions, snapshots, the files in each snapshot, and read leases. Commits are atomic SQL transactions. |
 | **Connectors + ingestion** | One connector per format (`discover()`, `read()`), mostly using DuckDB readers. Flow: raw → `bronze/` → Parquet in staging → commit. Data becomes visible only on commit. |
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
-| **Monitor** | Polls sources for new or changed files and schemas, then triggers ingestion. |
+| **Monitor** *(future work)* | Polls sources for new or changed files and schemas, then triggers ingestion. In the core scope ingestion is triggered manually with `homelake ingest`. |
 | **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. |
-| **Compactor** | Background process: score partitions → bin-pack small files → rewrite to staging → commit a new snapshot → garbage-collect later. |
+| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × reads → bin-pack small files → rewrite to staging → commit a new snapshot → garbage-collect later. |
 
 ## Schema evolution
 
 | Change | Policy |
 |---|---|
 | Add column / widen type / reorder | Compatible: new schema version; old files read with `union_by_name` + casts |
-| Rename | Needs a mapping; otherwise treated as drop + add |
+| Rename | Treated as drop + add (rename detection is future work) |
 | Drop column | Kept as a nullable column and flagged |
 | Incompatible type | Breaking: the file is quarantined and not committed |
 
@@ -56,8 +56,8 @@ Old files are reconciled **lazily** at query time. Compaction rewrites them to t
 | Compaction | 10k small files before vs after: file count and latency; target-size sweep |
 | Consistency | Query loop during compaction: 0 errors, identical results |
 
-## Open decisions
+## Decisions
 
-- Stretch formats (Excel, XML, Avro, ORC, API, PDF) given about 20 h per student.
-- GC by leases or by retention time only.
-- Run a spike to confirm RustFS works with DuckDB `httpfs` (globbing, multipart writes).
+- **Formats:** all formats in the brief are covered by thin connectors. CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, API and PDF use small Python adapters. PDF is read as one row per page; table extraction is future work.
+- **GC:** by read leases plus a retention period (implemented in the catalog). Not compared experimentally.
+- **Storage:** RustFS. First task: a spike to confirm DuckDB `httpfs` works with it (globbing, multipart writes). If it fails, fall back to a local folder and keep S3 as a read-only source.

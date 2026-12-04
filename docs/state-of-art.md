@@ -12,8 +12,6 @@ Main source: **IEEE Xplore**. Key non-IEEE references are added where they are f
 
 | Paper | Venue | Key idea | Relevance |
 |---|---|---|---|
-| [A Lakehouse Architecture for the Management and Analysis of Heterogeneous Data for Biomedical Research and Mega-biobanks](https://ieeexplore.ieee.org/document/9671534/) | IEEE | Lakehouse to unify heterogeneous biomedical data; notes the lakehouse is still partly a conceptual construct. | Reference architecture for integrating mixed sources. |
-| [Implementing Big Data Lake for Heterogeneous Data Sources](https://ieeexplore.ieee.org/iel7/8743499/8750905/08750951.pdf) | IEEE | Data lake built on big-data tools for collection, storage and integration of heterogeneous data (smart-city context). | Ingestion layer design. |
 | [Precomputation-Optimized Lakehouse Architecture for OLAP Tasks](https://ieeexplore.ieee.org/document/11120579/) | IEEE | Lakehouses struggle to keep SQL performance at scale; precomputation improves queries by 6.1%–64.9%. | Shows performance is a known lakehouse weakness, which motivates compaction. |
 | [A Use Case of Data Lake Metadata Management](https://ieeexplore.ieee.org/document/9822039/) | IEEE | Metadata across the lifecycle and zones of a data lake. | Catalog design. |
 
@@ -50,7 +48,6 @@ Main source: **IEEE Xplore**. Key non-IEEE references are added where they are f
 | [An Effective Merge Strategy Based Hierarchy for Improving Small File Problem on HDFS](https://ieeexplore.ieee.org/document/7790278/) | IEEE | Hierarchical merge of small files. | Merge strategy design. |
 | [An Optimized Strategy for Small Files Storing and Accessing in HDFS (OMSS)](https://ieeexplore.ieee.org/document/8005864/) | IEEE | **Worst-fit bin packing** to merge small files into blocks; −34.7% memory vs. MapFile. | Packing algorithm for target-size Parquet. |
 | [An Optimized Approach for Storing Small Files on HDFS Based on Dynamic Queue (DQSF)](https://ieeexplore.ieee.org/document/8281195/) | IEEE | Size-based queues for merging. | Alternative packing strategy. |
-| [LHF: Archive-Based Approach to Accelerate Massive Small Files Access in HDFS](https://ieeexplore.ieee.org/document/8848237/) | IEEE | Merge + index for fast lookup. | Index after compaction. |
 
 ## 5. Consistency during compaction (concurrent queries)
 
@@ -60,14 +57,6 @@ Main source: **IEEE Xplore**. Key non-IEEE references are added where they are f
 | [TreeCat: Standalone Catalog Engine for Large Data Systems](https://arxiv.org/pdf/2503.02956) | arXiv | Delta uses snapshot-based OCC with atomic log append; single-table transactions. | Catalog commit protocol. |
 | [Towards Unified File Management for Data Lakehouse Systems (Raven)](https://arxiv.org/pdf/2611.15975) | arXiv | Commit as atomic multi-row CAS over table snapshots in a metadata store. | **Metadata store in PostgreSQL** pattern. |
 | [Compressed Lineage for Lakehouse DAGs: Row-Group Provenance](https://ieeexplore.ieee.org/abstract/document/11638715/) | IEEE | Row-group level provenance. | Optional: lineage across compaction. |
-
-## 6. Data layout & file sizing
-
-| Paper | Venue | Key idea | Relevance |
-|---|---|---|---|
-| [Column Cache: Buffer Cache for Columnar Storage on HDFS](https://ieeexplore.ieee.org/document/8622527/) | IEEE | Parquet-aware caching (up to 1.28× TPC-DS). | Read path optimization. |
-| [A Segment-Level Adaptive Data Layout Scheme for Parallel File Systems](https://ieeexplore.ieee.org/document/5948632/) | IEEE | Adaptive stripe size per access pattern. | Inspiration for **adaptive target file size**. |
-| [Storing Parquet Tile by Tile: Application-Aware Storage with Deduplication](https://ieeexplore.ieee.org/document/8892170/) | IEEE | Parquet-aware storage. | Parquet internals. |
 
 ---
 
@@ -81,8 +70,8 @@ Each opportunity maps to an Option B requirement and to a measurable experiment.
 | 2 | **Workload-aware compaction policy:** prioritize partitions by small-file count × query frequency instead of a fixed schedule. | OCF-HP | Small files | Query latency and file count over time vs. naive policy. |
 | 3 | **Bin-packing merge to a target Parquet size** (worst-fit / first-fit decreasing). | OMSS, DQSF | Small files | Number of output files, size variance, latency vs. naive concatenation. |
 | 4 | **Schema change classification** (compatible: add column, widen type; breaking: drop, rename, narrow type) with a policy per class: auto-evolve, read-time projection, or quarantine. | Patents, Scherzinger et al., self-adapting migration | Schema evolution | Inject changes; check that queries keep working and that breaking changes are blocked. |
-| 5 | **Lazy vs. eager schema migration**: resolve old files at query time (union by name + defaults) vs. rewrite on compaction. Compaction becomes the natural moment for eager rewrite. | NoSQL migration papers | Schema evolution + small files | Query latency and storage cost under both modes. |
+| 5 | *(future work)* **Lazy vs. eager schema migration**: resolve old files at query time (union by name + defaults) vs. rewrite on compaction. Compaction becomes the natural moment for eager rewrite. | NoSQL migration papers | Schema evolution + small files | Query latency and storage cost under both modes. |
 | 6 | **Schema version history** stored in the catalog, queryable via SQL. | Uncovering evolution history | Schema evolution | Demo: list versions and diffs per dataset. |
-| 7 | **Query-in-place federation via DuckDB** (Parquet/CSV/JSON native, PostgreSQL scanner, S3 via httpfs) vs. ingest-to-Parquet; compare both. | PolyWeb, Hermes, Calcite | Unified SQL | Latency and freshness: federated vs. materialized. |
+| 7 | *(federation core; comparison if time)* **Query-in-place federation via DuckDB** (Parquet/CSV/JSON native, PostgreSQL scanner, S3 via httpfs) vs. ingest-to-Parquet; compare both. | PolyWeb, Hermes, Calcite | Unified SQL | Latency and freshness: federated vs. materialized. |
 
-**Suggested core for the assignment:** ideas 1, 3, 4 and 7, with 2 and 5 as extensions. Ideas 1–4 are the clearest academic contributions and are directly testable.
+**Core for the assignment:** ideas 1, 2, 3, 4 and 6, plus federation from 7 (the measured comparison is possible if time). Idea 5 is future work (compaction already rewrites old files to the latest schema, which is stated in the report without a separate experiment).
