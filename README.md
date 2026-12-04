@@ -94,6 +94,8 @@ uv run pytest
 uv run homelake sources
 ```
 
+`src/homelake/catalog/schema.sql` only runs when the PostgreSQL volume is first created. After changing it, recreate the catalog with `docker compose down -v && docker compose up -d` (this wipes the catalog).
+
 ## Future Vision
 
 HomeLake could later be adapted to a **Smart Home** setting, with data from sensors, energy use, temperature, humidity and devices. This is **out of scope** for the current assignment.

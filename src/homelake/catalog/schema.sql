@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS hl.datasets (
     layer            TEXT NOT NULL DEFAULT 'silver',
     partition_by     TEXT[] NOT NULL DEFAULT '{}',
     current_snapshot BIGINT NOT NULL DEFAULT 0,
-    current_schema   INT NOT NULL DEFAULT 0
+    current_schema_version   INT NOT NULL DEFAULT 0
 );
 
 -- INNOVATE(#6): schema history is queryable with plain SQL (demo: list versions + diffs).
