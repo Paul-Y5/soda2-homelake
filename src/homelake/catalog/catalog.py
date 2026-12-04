@@ -46,11 +46,11 @@ class Catalog:
         """Return (version, columns). Version 0 + [] if the dataset is new."""
         with self._tx() as cur:
             cur.execute(
-                "SELECT v.version, v.columns " 
+                "SELECT v.version, v.columns "
                 "FROM hl.datasets as d "
                 "LEFT JOIN hl.schema_versions as v "
                 "ON v.dataset_id = d.dataset_id AND v.version = d.current_schema_version "
-                "WHERE d.name = %s", 
+                "WHERE d.name = %s",
                 (dataset,),
             )
             row = cur.fetchone()
@@ -61,9 +61,9 @@ class Catalog:
     def add_schema_version(self, dataset: str, schema: Schema, changes: list[SchemaChange]) -> int:
         with self._tx() as cur:
             cur.execute(
-                "SELECT dataset_id, current_schema_version " 
-                "FROM hl.datasets " 
-                "WHERE name = %s FOR UPDATE ", 
+                "SELECT dataset_id, current_schema_version "
+                "FROM hl.datasets "
+                "WHERE name = %s FOR UPDATE ",
                 (dataset,),
             )
 
@@ -74,21 +74,24 @@ class Catalog:
             version = version + 1
 
             schema = Jsonb(schema)
-            changes = Jsonb([{"kind": c.kind.value, "column": c.column, "old": c.old, "new": c.new} for c in changes])
+            changes = Jsonb(
+                [
+                    {"kind": c.kind.value, "column": c.column, "old": c.old, "new": c.new}
+                    for c in changes
+                ]
+            )
 
             # INSERT
             cur.execute(
                 "INSERT INTO hl.schema_versions (dataset_id, version, columns, changes) "
                 "VALUES (%s, %s, %s, %s)",
-                (ds_id, version, schema, changes,),
+                (ds_id, version, schema, changes),
             )
-            
+
             # UPDATE
             cur.execute(
-                "UPDATE hl.datasets " 
-                "SET current_schema_version = %s " 
-                "WHERE dataset_id = %s",
-                (version, ds_id,),
+                "UPDATE hl.datasets SET current_schema_version = %s WHERE dataset_id = %s",
+                (version, ds_id),
             )
             return version
 
@@ -105,7 +108,7 @@ class Catalog:
                 "SELECT dataset_id, current_snapshot, current_schema_version "
                 "FROM hl.datasets "
                 "WHERE name = %s",
-                (dataset, )
+                (dataset,),
             )
 
             row = cur.fetchone()
@@ -115,21 +118,25 @@ class Catalog:
 
             S = snapshot_id if snapshot_id is not None else current_snapshot
 
-            if S > current_snapshot: raise ValueError("That snapshot does not exist")
+            if not 0 <= S <= current_snapshot:
+                raise ValueError(f"{dataset}: snapshot {S} does not exist")
 
             cur.execute(
-                "SELECT f.path, f.partition, f.size_bytes, f.row_count, f.schema_version " 
+                "SELECT f.path, f.partition, f.size_bytes, f.row_count, f.schema_version "
                 "FROM hl.data_files as f "
                 "WHERE f.dataset_id = %s "
-                "AND f.added_snapshot <= %s " 
+                "AND f.added_snapshot <= %s "
                 "AND (f.removed_snapshot IS NULL OR f.removed_snapshot > %s) "
                 "ORDER BY path",
-                (dataset_id, S, S)
+                (dataset_id, S, S),
             )
-            
+
             files = [DataFile(*r) for r in cur.fetchall()]
-            snap = Snapshot(dataset, S, current_schema, files)
-            return snap
+            # Time travel: an old snapshot reports the newest schema its files were
+            # written with, not today's schema.
+            if S < current_snapshot:
+                current_schema = max((f.schema_version for f in files), default=0)
+            return Snapshot(dataset, S, current_schema, files)
 
     def commit(
         self,
@@ -153,15 +160,11 @@ class Catalog:
         concurrent commit only added files and none of `remove` was removed,
         re-apply on top of the new snapshot (Iceberg-style conflict resolution).
         """
+        remove = list(dict.fromkeys(remove))  # duplicates would fake a conflict below
         with self._tx() as cur:
             new = base_snapshot + 1
 
-            cur.execute(
-                "SELECT dataset_id "
-                "FROM hl.datasets "
-                "WHERE name = %s",
-                (dataset,)
-            )
+            cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
 
             row = cur.fetchone()
             if row is None:
@@ -169,11 +172,11 @@ class Catalog:
             dataset_id = row[0]
 
             cur.execute(
-                "UPDATE hl.datasets " 
-                "SET current_snapshot = %s " 
+                "UPDATE hl.datasets "
+                "SET current_snapshot = %s "
                 "WHERE name = %s AND current_snapshot = %s "
                 "RETURNING dataset_id",
-                (new, dataset, base_snapshot,)
+                (new, dataset, base_snapshot),
             )
 
             row = cur.fetchone()
@@ -182,17 +185,35 @@ class Catalog:
 
             summary = {"added": len(add), "removed": len(remove)}
             cur.execute(
-                "INSERT INTO hl.snapshots (dataset_id, snapshot_id, parent_id, operation, summary) " 
+                "INSERT INTO hl.snapshots (dataset_id, snapshot_id, parent_id, operation, summary) "
                 "VALUES (%s, %s, %s, %s, %s)",
-                (dataset_id, new, base_snapshot, operation, Jsonb(summary),)
+                (
+                    dataset_id,
+                    new,
+                    base_snapshot,
+                    operation,
+                    Jsonb(summary),
+                ),
             )
 
-            for f in add:
-                cur.execute(
-                    "INSERT INTO hl.data_files (dataset_id, path, partition, size_bytes, row_count, schema_version, added_snapshot) " 
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (dataset_id, f.path, f.partition, f.size_bytes, f.row_count, f.schema_version, new,)
-                )
+            # One batched statement: ingesting thousands of small files must not
+            # cost one round-trip per file inside the commit transaction.
+            cur.executemany(
+                "INSERT INTO hl.data_files (dataset_id, path, partition, size_bytes, row_count, schema_version, added_snapshot) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [
+                    (
+                        dataset_id,
+                        f.path,
+                        f.partition,
+                        f.size_bytes,
+                        f.row_count,
+                        f.schema_version,
+                        new,
+                    )
+                    for f in add
+                ],
+            )
 
             if remove:
                 cur.execute(
@@ -205,7 +226,6 @@ class Catalog:
 
         return new
 
-
     # ---- read leases (snapshot isolation for readers) -------------------------
 
     def acquire_lease(self, dataset: str, snapshot_id: int, ttl_s: int = 300) -> uuid.UUID:
@@ -217,39 +237,34 @@ class Catalog:
                 "INSERT INTO hl.read_leases (lease_id, dataset_id, snapshot_id, expires_at) "
                 "SELECT %s, dataset_id, %s, now() + make_interval(secs => %s) "
                 "FROM hl.datasets WHERE name = %s",
-                (lease_id, snapshot_id, ttl_s, dataset)
-                )
+                (lease_id, snapshot_id, ttl_s, dataset),
+            )
 
-            if (cur.rowcount == 0):
+            if cur.rowcount == 0:
                 raise KeyError("Dataset does not exist")
 
             return lease_id
 
-
     def release_lease(self, lease_id: uuid.UUID) -> None:
         with self._tx() as cur:
-            cur.execute(
-                "DELETE FROM hl.read_leases " 
-                "WHERE lease_id = %s",
-                (lease_id, )
-            )
+            cur.execute("DELETE FROM hl.read_leases WHERE lease_id = %s", (lease_id,))
 
     def gc_candidates(self, retention_s: int) -> list[str]:
         """Tombstoned files older than retention and not referenced by any live lease."""
         with self._tx() as cur:
             cur.execute(
-                "SELECT path " 
+                "SELECT path "
                 "FROM hl.data_files f "
-                "JOIN  hl.snapshots s " 
+                "JOIN  hl.snapshots s "
                 "ON s.dataset_id = f.dataset_id AND s.snapshot_id = f.removed_snapshot AND s.created_at < now() - make_interval(secs => %s) "
-                "WHERE NOT EXISTS (" 
-                    "SELECT 1 FROM hl.read_leases l "
-                    "WHERE l.dataset_id = f.dataset_id "
-                        "AND l.expires_at > now() "
-                        "AND l.snapshot_id < f.removed_snapshot" 
-                ") " 
+                "WHERE NOT EXISTS ("
+                "SELECT 1 FROM hl.read_leases l "
+                "WHERE l.dataset_id = f.dataset_id "
+                "AND l.expires_at > now() "
+                "AND l.snapshot_id < f.removed_snapshot"
+                ") "
                 "AND f.removed_snapshot IS NOT NULL AND f.deleted_at IS NULL ",
-                (retention_s,)
+                (retention_s,),
             )
 
             return [r[0] for r in cur.fetchall()]
@@ -257,10 +272,7 @@ class Catalog:
     def mark_deleted(self, paths: list[str]) -> None:
         with self._tx() as cur:
             cur.execute(
-                "UPDATE hl.data_files " 
-                "SET deleted_at = now() " 
-                "WHERE path = ANY(%s)",
-                (paths, )
+                "UPDATE hl.data_files SET deleted_at = now() WHERE path = ANY(%s)", (paths,)
             )
 
     # ---- workload stats ---------------------------------------------------------
@@ -268,11 +280,14 @@ class Catalog:
     def record_read(self, dataset: str, partitions: list[str]) -> None:
         """INNOVATE(#2): feed partition_stats so compaction knows what is hot."""
         with self._tx() as cur:
-            for partition in partitions:
-                cur.execute(
-                    "INSERT INTO hl.partition_stats (dataset_id, partition, reads, last_read) "
-                    "SELECT dataset_id, %s, 1, now() FROM hl.datasets WHERE name = %s "
-                    "ON CONFLICT (dataset_id, partition) "
-                    "DO UPDATE SET reads = hl.partition_stats.reads + 1, last_read = now()",
-                    (partition, dataset)
-                )
+            cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            cur.executemany(
+                "INSERT INTO hl.partition_stats (dataset_id, partition, reads, last_read) "
+                "VALUES (%s, %s, 1, now()) "
+                "ON CONFLICT (dataset_id, partition) "
+                "DO UPDATE SET reads = hl.partition_stats.reads + 1, last_read = now()",
+                [(row[0], p) for p in partitions],
+            )

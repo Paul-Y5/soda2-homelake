@@ -141,3 +141,45 @@ def test_record_read_counts(catalog):
             "SELECT partition, reads FROM hl.partition_stats ORDER BY partition"
         ).fetchall()
     assert rows == [("p1", 2), ("p2", 1)]
+
+
+# ---- edge cases (review fixes) ---------------------------------------------------
+
+
+def test_duplicate_remove_is_not_a_conflict(catalog):
+    catalog.ensure_dataset("ds")
+    catalog.commit("ds", 0, "append", add=[df("a")], remove=[])
+    assert catalog.commit("ds", 1, "compact", add=[df("b")], remove=["a", "a"]) == 2
+    assert paths(catalog.snapshot("ds")) == {"b"}
+
+
+def test_commit_many_files(catalog):
+    catalog.ensure_dataset("ds")
+    catalog.commit("ds", 0, "append", add=[df(f"f{i}") for i in range(1000)], remove=[])
+    assert len(catalog.snapshot("ds").files) == 1000
+
+
+@pytest.mark.parametrize("snapshot_id", [-1, 5])
+def test_snapshot_out_of_range(catalog, snapshot_id):
+    catalog.ensure_dataset("ds")
+    catalog.commit("ds", 0, "append", add=[df("a")], remove=[])
+    with pytest.raises(ValueError):
+        catalog.snapshot("ds", snapshot_id)
+
+
+def test_time_travel_reports_old_schema_version(catalog):
+    catalog.ensure_dataset("ds")
+    v1 = [("id", "INTEGER")]
+    v2 = [*v1, ("email", "VARCHAR")]
+    catalog.add_schema_version("ds", v1, diff_schemas([], v1))
+    catalog.commit("ds", 0, "append", add=[df("a")], remove=[])  # files at v1
+    catalog.add_schema_version("ds", v2, diff_schemas(v1, v2))
+    new = DataFile(path="b", partition="", size_bytes=10, row_count=1, schema_version=2)
+    catalog.commit("ds", 1, "append", add=[new], remove=[])
+    assert catalog.snapshot("ds", 1).schema_version == 1
+    assert catalog.snapshot("ds").schema_version == 2
+
+
+def test_record_read_unknown_dataset(catalog):
+    with pytest.raises(KeyError):
+        catalog.record_read("nope", ["p1"])
