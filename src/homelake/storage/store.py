@@ -35,6 +35,9 @@ class ObjectStore(Protocol):
     def put_bytes(self, key: str, data: bytes) -> None:
         """Write `data` as `key` (bronze copies of API responses)."""
 
+    def get_bytes(self, key: str) -> bytes:
+        """Contents of `key` (replaying bronze copies)."""
+
     def move(self, src: str, dst: str) -> None: ...
 
     def delete(self, keys: list[str]) -> None: ...
@@ -71,6 +74,9 @@ class LocalStore:
     def put_bytes(self, key: str, data: bytes) -> None:
         Path(self.url(key)).write_bytes(data)
 
+    def get_bytes(self, key: str) -> bytes:
+        return (self.root / key).read_bytes()
+
     def move(self, src: str, dst: str) -> None:
         (self.root / src).rename(self.url(dst))
 
@@ -105,6 +111,9 @@ class S3Store:
 
     def put_bytes(self, key: str, data: bytes) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def get_bytes(self, key: str) -> bytes:
+        return self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
     def move(self, src: str, dst: str) -> None:
         # S3 has no rename: copy + delete. Not atomic — that is fine, because

@@ -10,6 +10,7 @@ can be driven step by step from a terminal during the presentation.
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
+    homelake rebuild DATASET      regenerate silver from the bronze copies
     homelake studio               launch the web UI
     homelake reset --yes          empty the catalog and delete the lake (start over)
 """
@@ -22,10 +23,10 @@ import sys
 
 import duckdb
 
-from homelake.catalog import Catalog, LakeMismatch
+from homelake.catalog import Catalog, CommitConflict, LakeMismatch
 from homelake.config import settings
 from homelake.connectors import connector_for
-from homelake.ingestion import ingest_item
+from homelake.ingestion import ingest_item, rebuild
 from homelake.models import Layer, SourceSpec
 from homelake.platform.sources import load_sources
 from homelake.query import QueryService
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         "--as-of", action="append", default=[], metavar="DATASET=SNAPSHOT"
     )
     sub.add_parser("history").add_argument("dataset")
+    sub.add_parser("rebuild").add_argument("dataset")
     sub.add_parser("studio")
     sub.add_parser("reset").add_argument(
         "--yes", action="store_true", help="really delete the catalog contents and lake files"
@@ -65,7 +67,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return handler(args)
-    except (KeyError, ValueError, duckdb.Error, FileNotFoundError, LakeMismatch) as e:
+    except (
+        KeyError,
+        ValueError,
+        duckdb.Error,
+        FileNotFoundError,
+        LakeMismatch,
+        CommitConflict,
+    ) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
@@ -191,6 +200,16 @@ def cmd_history(args) -> int:
     return 0
 
 
+def cmd_rebuild(args) -> int:
+    catalog, store = _open()
+    res = rebuild(duckdb.connect(), catalog, store, args.dataset)
+    print(
+        f"{args.dataset}: replayed {res.items} bronze item(s) -> {res.files} file(s), "
+        f"{res.rows} rows (was {res.rows_before}), snapshot {res.snapshot_id}"
+    )
+    return 0
+
+
 def cmd_studio(args) -> int:
     import subprocess
     from pathlib import Path
@@ -206,6 +225,7 @@ COMMANDS = {
     "sql": cmd_sql,
     "shell": cmd_shell,
     "history": cmd_history,
+    "rebuild": cmd_rebuild,
     "studio": cmd_studio,
     "reset": cmd_reset,
 }
@@ -240,7 +260,8 @@ def _check_files(catalog: Catalog, store: ObjectStore, dataset: str) -> None:
         raise LakeMismatch(
             f"dataset '{dataset}': {len(missing)} of {len(paths)} committed files are missing "
             f"from {store.location} (lake deleted or moved?). "
-            "Run `homelake reset --yes` to start over."
+            f"Run `homelake rebuild {dataset}` to restore them from bronze, "
+            "or `homelake reset --yes` to start over."
         )
 
 

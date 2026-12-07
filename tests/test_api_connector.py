@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from homelake.connectors import adapters, connector_for
-from homelake.ingestion import ingest_item
+from homelake.ingestion import ingest_item, rebuild
 from homelake.models import SourceSpec
 from homelake.storage import LocalStore
 
@@ -100,3 +100,24 @@ def test_ingest_keeps_response_in_bronze(catalog, tmp_path, serve):
     ((key, _),) = store.list("bronze/weather")
     assert key.endswith("-w.json")
     assert json.loads((tmp_path / "lake" / key).read_bytes()) == OPEN_METEO
+
+
+@pytest.mark.integration
+def test_rebuild_replays_the_api_response(catalog, tmp_path, serve):
+    serve(OPEN_METEO)
+    store = LocalStore(str(tmp_path / "lake"))
+    opts = {"records_path": "hourly", "time_column": "time"}
+    conn = connector_for(SourceSpec(name="w", kind="api", uri="http://x", options=opts))
+    (item,) = conn.discover()
+    ingest_item(duckdb.connect(), catalog, store, conn, "weather", item)
+    store.delete([f.path for f in catalog.snapshot("weather").files])
+    serve({"api": "down"})  # rebuild reads bronze, never the API
+
+    res = rebuild(duckdb.connect(), catalog, store, "weather")
+
+    ((path,),) = [(f.path,) for f in catalog.snapshot("weather").files]
+    got = duckdb.sql(f"SELECT * FROM '{store.url(path)}' ORDER BY time").fetchall()
+    assert res.rows == 2 and got == [
+        (dt.datetime(2026, 12, 6, 0), 9.5),
+        (dt.datetime(2026, 12, 6, 1), 9.1),
+    ]

@@ -22,7 +22,7 @@ Source: [`architecture.drawio`](architecture.drawio). The diagram shows the full
 |---|---|
 | **Storage (RustFS; local folder fallback)** | Immutable Parquet files named by UUID, laid out as `{bronze\|silver\|gold}/{dataset}/{partition}/`. Files are never overwritten. |
 | **Catalog (PostgreSQL)** | Datasets, sources, schema versions, snapshots, the files in each snapshot, and read leases. Commits are atomic SQL transactions. |
-| **Connectors + ingestion** | One connector per format (`discover()`, `read()`), mostly using DuckDB readers. Flow: raw → `bronze/` → Parquet in staging → commit. Data becomes visible only on commit. |
+| **Connectors + ingestion** | One connector per format (`discover()`, `read()`), mostly using DuckDB readers. Flow: raw → `bronze/` → Parquet in staging → commit. Data becomes visible only on commit. Bronze keeps each item in its original format; silver is derived from it and can be regenerated (`homelake rebuild`), so the native data is never lost. |
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
 | **Monitor** *(future work)* | Polls sources for new or changed files and schemas, then triggers ingestion. In the core scope ingestion is triggered manually with `homelake ingest`. |
 | **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. |

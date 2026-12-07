@@ -153,3 +153,21 @@ def test_missing_files_block_ingest_until_reset(lake_cli, capsys):
     assert run("reset", "--yes") == 0 and not root.exists()
     assert run("ingest") == 0
     assert run("sql", "SELECT count(*) FROM s") == 0
+
+
+def test_rebuild_restores_lost_silver(lake_cli, capsys):
+    run, use_lake = lake_cli
+    root = use_lake("lake")
+    assert run("ingest") == 0
+    shutil.rmtree(root / "silver")
+    capsys.readouterr()
+
+    assert run("sql", "SELECT count(*) FROM s") == 1
+    assert "homelake rebuild s" in capsys.readouterr().err
+
+    assert run("rebuild", "s") == 0
+    assert "1 rows (was 1)" in capsys.readouterr().out
+    assert run("ingest") == 0  # files present again: no longer blocked
+    assert run("sql", "SELECT count(*) AS n FROM s") == 0
+    assert "1" in capsys.readouterr().out
+    assert run("rebuild", "nope") == 1

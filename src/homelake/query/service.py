@@ -106,7 +106,9 @@ class QueryService:
                 try:
                     con.execute(snapshot_view_sql(ds, snap, urls, cols))
                 except duckdb.IOException as e:  # committed files gone (lake wiped/moved)
-                    self.skipped[ds] = str(e).splitlines()[0]
+                    self.skipped[ds] = (
+                        f"{str(e).splitlines()[0]} (`homelake rebuild {ds}` restores it)"
+                    )
             self._federate_all(con, wanted)
             if wanted("hl"):
                 self._attach_catalog(con)

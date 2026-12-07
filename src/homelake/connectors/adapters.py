@@ -60,8 +60,15 @@ class ApiConnector(Connector):
         return [SourceItem(key=self.spec.uri, fingerprint=digest[:16])]
 
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
+        return self._typed(con, self._fetch(item.key))
+
+    def replay(self, con: duckdb.DuckDBPyConnection, store, key: str) -> duckdb.DuckDBPyRelation:
+        body = json.loads(store.get_bytes(key))
+        return self._typed(con, records_table(body, self.spec.options.get("records_path", "")))
+
+    def _typed(self, con: duckdb.DuckDBPyConnection, table: pa.Table) -> duckdb.DuckDBPyRelation:
         name = f"_api_{self.spec.name}"
-        con.register(name, self._fetch(item.key))  # registered: views over it stay valid
+        con.register(name, table)  # registered: views over it stay valid
         rel = con.table(name)
         col = self.spec.options.get("time_column")
         if not col:

@@ -252,6 +252,7 @@ class Catalog:
         operation: str,
         add: list[DataFile],
         remove: list[str],
+        summary: dict | None = None,
     ) -> int:
         """Atomically: new snapshot = files(base) - remove + add.
 
@@ -290,7 +291,7 @@ class Catalog:
             if row is None:
                 raise CommitConflict(dataset)
 
-            summary = {"added": len(add), "removed": len(remove)}
+            summary = {"added": len(add), "removed": len(remove), **(summary or {})}
             cur.execute(
                 "INSERT INTO hl.snapshots (dataset_id, snapshot_id, parent_id, operation, summary) "
                 "VALUES (%s, %s, %s, %s, %s)",
@@ -332,6 +333,26 @@ class Catalog:
                     raise CommitConflict(f"{dataset}: some files in remove are no longer live")
 
         return new
+
+    def ingest_log(self, dataset: str) -> list[tuple[int, dict]]:
+        """(snapshot_id, summary) of every append, oldest first: what was ingested,
+        from which source and where its bronze copy is. `homelake rebuild` replays it."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT s.snapshot_id, s.summary FROM hl.snapshots s "
+                "JOIN hl.datasets d USING (dataset_id) "
+                "WHERE d.name = %s AND s.operation = 'append' ORDER BY s.snapshot_id",
+                (dataset,),
+            )
+            return cur.fetchall()
+
+    def partition_by(self, dataset: str) -> list[str]:
+        with self._tx() as cur:
+            cur.execute("SELECT partition_by FROM hl.datasets WHERE name = %s", (dataset,))
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            return list(row[0])
 
     # ---- read leases (snapshot isolation for readers) -------------------------
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import duckdb
 
 from homelake.models import Schema, SourceSpec
+from homelake.storage import ObjectStore
 
 
 @dataclass
@@ -40,6 +41,13 @@ class Connector(ABC):
         silver always agree. None = nothing to keep (e.g. a database table).
         """
         return None
+
+    def replay(
+        self, con: duckdb.DuckDBPyConnection, store: ObjectStore, key: str
+    ) -> duckdb.DuckDBPyRelation:
+        """A relation over a bronze copy this connector made, read exactly as
+        relation() read the original (`homelake rebuild`)."""
+        raise NotImplementedError(f"{self.kind}: no bronze copy to replay")
 
     def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:
         rel = self.relation(con, item)

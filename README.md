@@ -102,6 +102,8 @@ Run every command from the repository root (paths in `homelake.toml` are relativ
 
 The catalog and the lake belong together: the catalog remembers the lake location it was first used with and refuses any other, and `ingest` stops if committed files went missing (e.g. `data/lake/` was deleted). In both cases the error says what happened; `homelake reset --yes` starts over.
 
+Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw API response); `silver/` is typed Parquet derived from it. If silver files are lost, `homelake rebuild DATASET` replays the bronze copies and commits the result as one new snapshot. Data ingested before this existed has no bronze record: run `homelake reset --yes` once.
+
 | Command | What it does |
 |---|---|
 | `homelake sources` | List the sources declared in `homelake.toml` |
@@ -109,6 +111,7 @@ The catalog and the lake belong together: the catalog remembers the lake locatio
 | `homelake sql "SELECT ..." [--as-of DATASET=SNAPSHOT]` | One query over datasets, federated sources and the catalog (`hl.*`) |
 | `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
 | `homelake history DATASET` | Schema versions and snapshots of a dataset |
+| `homelake rebuild DATASET` | Regenerate a dataset's silver files from its bronze copies |
 | `homelake init` | Create or update the catalog tables and bind the catalog to the lake |
 | `homelake reset --yes` | Empty the catalog and delete the lake (start over) |
 
@@ -147,6 +150,9 @@ uv run homelake ingest sales_csv          # new column -> schema v2, snapshot 2
 uv run homelake sql "SELECT * FROM sales_csv ORDER BY id"   # old rows: channel = NULL
 uv run homelake sql "SELECT * FROM sales_csv" --as-of sales_csv=1  # time travel
 uv run homelake history sales_csv
+
+rm -r data/lake/silver/sales_csv                 # lose the Parquet files...
+uv run homelake rebuild sales_csv                # ...and rebuild them from bronze
 ```
 
 ### 3. Query the catalog

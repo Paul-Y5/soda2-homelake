@@ -7,7 +7,7 @@ import pytest
 from homelake.catalog import CommitConflict
 from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
-from homelake.ingestion import ingest_item
+from homelake.ingestion import ingest_item, rebuild
 from homelake.models import SourceSpec
 from homelake.schema import Decision
 from homelake.storage import LocalStore
@@ -140,3 +140,39 @@ def test_commit_conflict_is_retried(env, monkeypatch):
 
     assert res.snapshot_id == 3 and len(calls) == 2
     assert len(rows()) == 2
+
+
+def test_rebuild_regenerates_silver_from_bronze(env):
+    """Silver is derived data: delete it and the bronze copies bring it back,
+    schema evolution, partitions and quarantine included."""
+    ingest, rows, catalog, store = env
+    part = ["year"]
+    ingest("a.csv", "id,amount,year\n1,1.5,2025\n2,2.5,2026\n", partition_by=part)
+    ingest("b.csv", "id,amount,year,email\n3,3,2026,x@y.pt\n", partition_by=part)
+    ingest("c.csv", "id,amount,year\n4,2026-01-01,2026\n", partition_by=part)  # quarantined
+    before, versions = rows(), catalog.current_schema("sales")
+    old = catalog.snapshot("sales")
+    store.delete([f.path for f in old.files])  # silver lost
+
+    res = rebuild(duckdb.connect(), catalog, store, "sales")
+
+    assert (res.items, res.rows, res.rows_before) == (2, 3, 3)
+    assert (
+        rows() == before == [(1, 1.5, 2025, None), (2, 2.5, 2026, None), (3, 3.0, 2026, "x@y.pt")]
+    )
+    assert catalog.current_schema("sales") == versions  # history kept, no new version
+    snap = catalog.snapshot("sales")
+    assert snap.snapshot_id == res.snapshot_id == old.snapshot_id + 1
+    assert sorted(f.partition for f in snap.files) == ["year=2025", "year=2026", "year=2026"]
+    assert not {f.path for f in snap.files} & {f.path for f in old.files}
+    assert store.list("_staging") == []
+
+
+def test_rebuild_needs_the_bronze_copies(env):
+    ingest, _, catalog, store = env
+    ingest("a.csv", "id\n1\n")
+    store.delete([k for k, _ in store.list("bronze/sales")])
+
+    with pytest.raises(FileNotFoundError, match="bronze copies are missing"):
+        rebuild(duckdb.connect(), catalog, store, "sales")
+    assert catalog.current_snapshot_id("sales") == 1  # nothing committed

@@ -25,6 +25,9 @@ class _GlobFileConnector(Connector):
         opts = "".join(f", {k} = {v!r}" for k, v in self.spec.options.items())
         return con.sql(f"SELECT * FROM {self.reader}('{item.key}'{opts})")
 
+    def replay(self, con: duckdb.DuckDBPyConnection, store, key: str) -> duckdb.DuckDBPyRelation:
+        return self.relation(con, SourceItem(key=store.url(key), fingerprint=""))
+
 
 class CsvConnector(_GlobFileConnector):
     kind = "csv"
