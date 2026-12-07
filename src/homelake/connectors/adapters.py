@@ -1,4 +1,4 @@
-"""Stretch formats (Excel, XML, Avro, ORC, PDF, REST API).
+"""Thin adapters for the other formats (Excel, XML, Avro, ORC, PDF, REST API).
 
 Each is a thin adapter that turns the source into an Arrow table / DuckDB relation.
 Priority order suggested by effort vs. demo value: Excel > API > XML > PDF > Avro/ORC.

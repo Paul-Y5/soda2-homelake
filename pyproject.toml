@@ -5,15 +5,17 @@ description = "Adaptive SQL lakehouse over heterogeneous sources: schema evoluti
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "duckdb>=1.1",
+    "duckdb>=2.0",  # 2.0 API: relations have no fetchone(); drain results with fetchall()
     "psycopg[binary]>=3.2",
     "boto3>=1.35",
     "pyarrow>=17",
+    # Format adapters (see connectors/adapters.py)
+    "openpyxl>=3.1",
+    "pdfplumber>=0.11",
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
-# Stretch formats (see connectors/stretch.py)
-stretch = ["openpyxl>=3.1", "pdfplumber>=0.11", "httpx>=0.27"]
 # Demo UI (see platform/studio.py)
 studio = ["streamlit>=1.40"]
 dev = ["pytest>=8", "ruff>=0.6"]

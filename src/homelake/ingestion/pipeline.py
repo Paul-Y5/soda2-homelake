@@ -100,8 +100,11 @@ def _write_files(
     version: int,
 ) -> list[DataFile]:
     # Cast to the current schema types: a narrower incoming type (BIGINT for a
-    # DOUBLE column) is written as the wider one, so files agree on types.
-    rel = rel.project(", ".join(f'CAST("{c}" AS {types[c]}) AS "{c}"' for c in rel.columns))
+    # DOUBLE column) is written as the wider one, so files agree on types. Columns
+    # follow the schema order, not the source's: union_by_name takes its column
+    # order from whichever file it reads first.
+    cols = [c for c in types if c in rel.columns]
+    rel = rel.project(", ".join(f'CAST("{c}" AS {types[c]}) AS "{c}"' for c in cols))
     parts = rel.select(*partition_by).distinct().fetchall() if partition_by else [()]
 
     files: list[DataFile] = []
