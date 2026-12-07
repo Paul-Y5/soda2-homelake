@@ -85,3 +85,11 @@ CREATE TABLE IF NOT EXISTS hl.partition_stats (
     last_read   TIMESTAMPTZ,
     PRIMARY KEY (dataset_id, partition)
 );
+
+-- One catalog describes one lake: the storage location it was first used with.
+-- Using it with another location would point at files that are not there.
+CREATE TABLE IF NOT EXISTS hl.lake (
+    id          BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),  -- single row
+    location    TEXT NOT NULL,          -- absolute local path or s3://bucket
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

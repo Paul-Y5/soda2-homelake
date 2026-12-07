@@ -21,6 +21,8 @@ def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = F
 
 
 class ObjectStore(Protocol):
+    location: str  # where the lake lives: absolute path or s3://bucket
+
     def url(self, key: str) -> str:
         """URL DuckDB can read (local path or s3://bucket/key)."""
 
@@ -44,6 +46,7 @@ class LocalStore:
     def __init__(self, root: str):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        self.location = str(self.root.resolve())
 
     def url(self, key: str) -> str:
         p = self.root / key
@@ -83,6 +86,7 @@ class S3Store:
         import boto3
 
         self.bucket = s.s3_bucket
+        self.location = f"s3://{s.s3_bucket}"
         self.s3 = boto3.client(
             "s3",
             endpoint_url=f"http://{s.s3_endpoint}",

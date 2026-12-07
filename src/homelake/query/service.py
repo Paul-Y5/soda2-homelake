@@ -9,7 +9,7 @@ So a single query can join Parquet + CSV + PostgreSQL + catalog metadata.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import duckdb
@@ -35,6 +35,27 @@ def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: l
     )
 
 
+def referenced_names(query: str) -> set[str] | None:
+    """First name part of every table the query reads, lower-cased: `weather`,
+    `crm` (for crm.public.customers), `hl` (for hl.snapshots). None if the query
+    cannot be parsed (the caller then prepares everything and DuckDB reports the
+    error) or only inspects the session (SHOW TABLES, information_schema, duckdb_*()),
+    which must see every table.
+    """
+    try:
+        names = duckdb.connect().get_table_names(query, qualified=True)
+    except duckdb.Error:
+        return None
+    out = set()
+    for name in names:
+        name = name.split(" AS ")[0]
+        first = name[1:].split('"', 1)[0] if name.startswith('"') else name.split(".", 1)[0]
+        out.add(first.lower())
+    if not out or out & {"information_schema", "pg_catalog"}:
+        return None
+    return out
+
+
 class QueryService:
     def __init__(
         self, catalog: Catalog, store: ObjectStore, federated: list[SourceSpec] | None = None
@@ -42,10 +63,18 @@ class QueryService:
         self.catalog = catalog
         self.store = store
         self.federated = federated or []
+        self.skipped: dict[str, str] = {}  # dataset/source -> why the session left it out
 
     @contextmanager
-    def session(self, as_of: dict[str, int] | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
+    def session(
+        self, as_of: dict[str, int] | None = None, only: set[str] | None = None
+    ) -> Iterator[duckdb.DuckDBPyConnection]:
         """A DuckDB connection with every dataset pinned to one snapshot.
+
+        `only` (from referenced_names) limits the session to the names a query uses:
+        no snapshot/lease for other datasets, no fetch from other federated sources
+        (an API is not called, nor rate-limited, by queries that do not read it).
+        None = prepare everything (interactive shell).
 
         1. for each dataset: snap = catalog.snapshot(ds, as_of.get(ds)); lease = acquire_lease
         2. create views (snapshot_view_sql) + federated views + ATTACH catalog read-only as `hl`
@@ -62,17 +91,25 @@ class QueryService:
         if unknown:
             raise KeyError(f"unknown dataset(s) in as_of: {', '.join(sorted(unknown))}")
 
+        def wanted(name: str) -> bool:
+            return only is None or name.lower() in only
+
         con = duckdb.connect()
         leases = []
+        self.skipped = {}
         try:
-            for ds in self.catalog.datasets():
+            for ds in filter(wanted, self.catalog.datasets()):
                 snap = self.catalog.snapshot(ds, as_of.get(ds))
                 leases.append(self.catalog.acquire_lease(ds, snap.snapshot_id))
                 _, cols = self._schema_at(ds, snap)
                 urls = [self.store.url(f.path) for f in snap.files]
-                con.execute(snapshot_view_sql(ds, snap, urls, cols))
-            self._federate_all(con)
-            self._attach_catalog(con)
+                try:
+                    con.execute(snapshot_view_sql(ds, snap, urls, cols))
+                except duckdb.IOException as e:  # committed files gone (lake wiped/moved)
+                    self.skipped[ds] = str(e).splitlines()[0]
+            self._federate_all(con, wanted)
+            if wanted("hl"):
+                self._attach_catalog(con)
             yield con
         finally:
             for lease in leases:
@@ -86,22 +123,35 @@ class QueryService:
             schema = self.catalog.schema_version(dataset, snap.schema_version)
         return snap.schema_version, [c for c, _ in schema]
 
-    def _federate_all(self, con: duckdb.DuckDBPyConnection) -> None:
+    def _federate_all(
+        self, con: duckdb.DuckDBPyConnection, wanted: Callable[[str], bool] = lambda _: True
+    ) -> None:
         """Federated sources -> read in place.
 
         PostgreSQL is ATTACHed as `<name>` (so `crm.public.customers` works). File
         sources become a view `<dataset>` over their glob; sources sharing a dataset
         are combined with UNION ALL BY NAME (missing columns -> NULL).
+
+        A source that cannot be read (no files yet, API or DB down) is skipped and
+        listed in `self.skipped`, so it does not break queries that never touch it.
         """
         by_dataset: dict[str, list[str]] = {}
         for spec in self.federated:
-            if spec.kind == "postgres":
-                con.execute("INSTALL postgres; LOAD postgres;")
-                con.execute(f"ATTACH '{spec.uri}' AS \"{spec.name}\" (TYPE postgres, READ_ONLY)")
+            if not wanted(spec.name if spec.kind == "postgres" else spec.dataset):
                 continue
-            rel = connector_for(spec).relation(con, SourceItem(key=spec.uri, fingerprint=""))
-            src_view = f"_src_{spec.name}"
-            rel.create_view(src_view, replace=True)
+            try:
+                if spec.kind == "postgres":
+                    con.execute("INSTALL postgres; LOAD postgres;")
+                    con.execute(
+                        f"ATTACH '{spec.uri}' AS \"{spec.name}\" (TYPE postgres, READ_ONLY)"
+                    )
+                    continue
+                rel = connector_for(spec).relation(con, SourceItem(key=spec.uri, fingerprint=""))
+                src_view = f"_src_{spec.name}"
+                rel.create_view(src_view, replace=True)
+            except Exception as e:  # noqa: BLE001 - any failure: skip the source, report why
+                self.skipped[spec.name] = str(e).splitlines()[0]
+                continue
             by_dataset.setdefault(spec.dataset, []).append(src_view)
         for ds, views in by_dataset.items():
             union = " UNION ALL BY NAME ".join(f'SELECT * FROM "{v}"' for v in views)
@@ -126,5 +176,5 @@ class QueryService:
         Parse touched partitions (EXPLAIN / filter pushdown) and call
         catalog.record_read() so compaction learns the workload.
         """
-        with self.session(as_of) as con:
+        with self.session(as_of, referenced_names(query)) as con:
             return con.sql(query).arrow()

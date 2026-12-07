@@ -27,6 +27,16 @@ class CommitConflict(Exception):
     """Base snapshot is no longer current (another writer won)."""
 
 
+class LakeMismatch(Exception):
+    """The catalog and the lake storage do not belong together."""
+
+
+ALL_TABLES = (
+    "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
+    "hl.read_leases, hl.quarantine, hl.partition_stats"
+)
+
+
 class Catalog:
     def __init__(self, dsn: str):
         self.dsn = dsn
@@ -41,6 +51,29 @@ class Catalog:
         sql = (Path(__file__).with_name("schema.sql")).read_text()
         with self._tx() as cur:
             cur.execute(sql)  # no params -> psycopg allows several statements
+
+    def bind_lake(self, location: str) -> None:
+        """Tie the catalog to the lake location on first use; refuse any other later."""
+        try:
+            with self._tx() as cur:
+                cur.execute(
+                    "INSERT INTO hl.lake (location) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (location,),
+                )
+                cur.execute("SELECT location FROM hl.lake")
+                (bound,) = cur.fetchone()
+        except psycopg.errors.UndefinedTable as e:
+            raise LakeMismatch("catalog tables missing or outdated: run `homelake init`") from e
+        if bound != location:
+            raise LakeMismatch(
+                f"this catalog belongs to the lake at {bound}, not {location}. "
+                "Run from the same folder / LOCAL_ROOT, or `homelake reset --yes` to start over."
+            )
+
+    def reset(self) -> None:
+        """Empty every catalog table (datasets, history, sources, lake binding)."""
+        with self._tx() as cur:
+            cur.execute(f"TRUNCATE {ALL_TABLES} RESTART IDENTITY CASCADE")
 
     # ---- sources (monitor watermark) --------------------------------------------
 
