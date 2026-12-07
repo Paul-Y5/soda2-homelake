@@ -1,25 +1,12 @@
 import psycopg
 import pytest
 
-from homelake.catalog import Catalog, CommitConflict
+from homelake.catalog import CommitConflict
 from homelake.config import settings
 from homelake.models import DataFile
 from homelake.schema import diff_schemas
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture
-def catalog():
-    try:
-        with psycopg.connect(settings.pg_dsn) as conn:
-            conn.execute(
-                "TRUNCATE hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
-                "hl.read_leases, hl.quarantine, hl.partition_stats RESTART IDENTITY CASCADE"
-            )
-    except psycopg.OperationalError:
-        pytest.skip("postgres down (docker compose up -d)")
-    return Catalog(settings.pg_dsn)
 
 
 def test_new_dataset_has_no_schema(catalog):

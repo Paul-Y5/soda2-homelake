@@ -50,6 +50,11 @@ def diff_schemas(current: Schema, incoming: Schema) -> list[SchemaChange]:
         if col not in cur:
             changes.append(SchemaChange(ChangeKind.ADD_COLUMN, col, None, new_t))
         elif cur[col] != new_t:
+            if is_widening(new_t, cur[col]):
+                # Narrower incoming type still fits the current column (e.g. a CSV
+                # with only whole numbers sniffs as BIGINT for a DOUBLE column).
+                # Not a change: ingestion casts it to the current type.
+                continue
             kind = (
                 ChangeKind.WIDEN_TYPE
                 if is_widening(cur[col], new_t)

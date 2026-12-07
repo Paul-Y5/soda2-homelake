@@ -1,9 +1,6 @@
 """Connector registry: SourceSpec.kind -> Connector class."""
 
-from homelake.connectors.base import Connector, SourceItem
-from homelake.connectors.files import CsvConnector, JsonConnector, ParquetConnector
-from homelake.connectors.postgres import PostgresConnector
-from homelake.connectors.stretch import (
+from homelake.connectors.adapters import (
     ApiConnector,
     AvroConnector,
     ExcelConnector,
@@ -11,6 +8,9 @@ from homelake.connectors.stretch import (
     PdfConnector,
     XmlConnector,
 )
+from homelake.connectors.base import Connector, SourceItem
+from homelake.connectors.files import CsvConnector, JsonConnector, ParquetConnector
+from homelake.connectors.postgres import PostgresConnector
 from homelake.models import SourceSpec
 
 REGISTRY: dict[str, type[Connector]] = {

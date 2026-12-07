@@ -70,7 +70,7 @@ Compaction must run **without disrupting active SQL queries**.
 
 ```
 src/homelake/
-  connectors/   one connector per format (CSV, JSON, Parquet, PostgreSQL; stretch: Excel, API, XML, PDF, Avro, ORC)
+  connectors/   one connector per format (CSV, JSON, Parquet, PostgreSQL, Excel, API, XML, PDF, Avro, ORC)
   schema/       schema change detection + policy (accept / evolve / quarantine)
   ingestion/    raw -> bronze -> staging -> commit; source monitor
   catalog/      PostgreSQL transaction log (schema.sql)
