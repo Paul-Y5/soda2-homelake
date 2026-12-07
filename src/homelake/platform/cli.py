@@ -153,7 +153,7 @@ def cmd_shell(args) -> int:
         _warn_skipped(qs)
         tables = con.execute(
             "SELECT DISTINCT table_schema || '.' || table_name FROM information_schema.tables "
-            "WHERE table_catalog IN ('memory', 'temp') AND NOT starts_with(table_name, '_src_') "
+            "WHERE table_catalog IN ('memory', 'temp') AND NOT starts_with(table_name, '_') "
             "ORDER BY 1"
         ).fetchall()
         print("tables:", ", ".join(t.removeprefix("main.") for (t,) in tables))
