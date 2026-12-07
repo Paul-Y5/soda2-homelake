@@ -18,6 +18,10 @@ from psycopg.types.json import Jsonb
 from homelake.models import DataFile, Schema, SchemaChange, Snapshot
 
 
+def _change_json(c: SchemaChange) -> dict:
+    return {"kind": c.kind.value, "column": c.column, "old": c.old, "new": c.new}
+
+
 class CommitConflict(Exception):
     """Base snapshot is no longer current (another writer won)."""
 
@@ -74,12 +78,7 @@ class Catalog:
             version = version + 1
 
             schema = Jsonb(schema)
-            changes = Jsonb(
-                [
-                    {"kind": c.kind.value, "column": c.column, "old": c.old, "new": c.new}
-                    for c in changes
-                ]
-            )
+            changes = Jsonb([_change_json(c) for c in changes])
 
             # INSERT
             cur.execute(
@@ -95,7 +94,28 @@ class Catalog:
             )
             return version
 
+    def quarantine(self, dataset: str, path: str, changes: list[SchemaChange]) -> None:
+        """Park a source item whose schema change is breaking. Nothing is committed."""
+        reason = {"changes": [_change_json(c) for c in changes]}
+        with self._tx() as cur:
+            cur.execute(
+                "INSERT INTO hl.quarantine (dataset_id, path, reason) "
+                "SELECT dataset_id, %s, %s FROM hl.datasets WHERE name = %s",
+                (path, Jsonb(reason), dataset),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(dataset)
+
     # ---- snapshots ------------------------------------------------------------
+
+    def current_snapshot_id(self, dataset: str) -> int:
+        """Cheap read of the current snapshot id (no file list), e.g. as a commit base."""
+        with self._tx() as cur:
+            cur.execute("SELECT current_snapshot FROM hl.datasets WHERE name = %s", (dataset,))
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            return row[0]
 
     def snapshot(self, dataset: str, snapshot_id: int | None = None) -> Snapshot:
         """Files visible at `snapshot_id` (default: current).

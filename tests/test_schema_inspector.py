@@ -48,3 +48,9 @@ def test_rename_is_drop_plus_add_in_baseline():
     # INNOVATE(#4): once rename detection exists, this should become [RENAME].
     changes = diff_schemas(BASE, [("id", "INTEGER"), ("full_name", "VARCHAR")])
     assert sorted(kinds(changes)) == sorted([ChangeKind.ADD_COLUMN, ChangeKind.DROP_COLUMN])
+
+
+def test_narrower_incoming_type_is_not_a_change():
+    # A CSV with only whole numbers sniffs as BIGINT for a DOUBLE column: it still fits.
+    current = [("id", "BIGINT"), ("amount", "DOUBLE")]
+    assert diff_schemas(current, [("id", "BIGINT"), ("amount", "BIGINT")]) == []

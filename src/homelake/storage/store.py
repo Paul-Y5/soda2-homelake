@@ -5,6 +5,7 @@ Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommit
 
 from __future__ import annotations
 
+import shutil
 import uuid
 from pathlib import Path
 from typing import Protocol
@@ -26,6 +27,9 @@ class ObjectStore(Protocol):
     def list(self, prefix: str) -> list[tuple[str, int]]:
         """(key, size_bytes) under prefix."""
 
+    def put(self, local_path: str, key: str) -> None:
+        """Upload a local file as `key` (bronze copies of raw sources)."""
+
     def move(self, src: str, dst: str) -> None: ...
 
     def delete(self, keys: list[str]) -> None: ...
@@ -45,6 +49,8 @@ class LocalStore:
 
     def list(self, prefix: str) -> list[tuple[str, int]]:
         base = self.root / prefix
+        if base.is_file():  # same as S3: a prefix can be a full key
+            return [(prefix, base.stat().st_size)]
         if not base.exists():
             return []
         return [
@@ -52,6 +58,9 @@ class LocalStore:
             for p in base.rglob("*")
             if p.is_file()
         ]
+
+    def put(self, local_path: str, key: str) -> None:
+        shutil.copyfile(local_path, self.url(key))
 
     def move(self, src: str, dst: str) -> None:
         (self.root / src).rename(self.url(dst))
@@ -80,6 +89,9 @@ class S3Store:
 
     def list(self, prefix: str) -> list[tuple[str, int]]:
         raise NotImplementedError  # TODO: paginate list_objects_v2
+
+    def put(self, local_path: str, key: str) -> None:
+        self.s3.upload_file(local_path, self.bucket, key)
 
     def move(self, src: str, dst: str) -> None:
         # S3 has no rename: copy + delete. Not atomic — that is fine, because
