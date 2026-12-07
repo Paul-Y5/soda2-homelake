@@ -89,12 +89,85 @@ Code comments: `EXPLORE` is an open question or alternative to test, and `TODO` 
 ```bash
 docker compose up -d                    # PostgreSQL (catalog) + RustFS
 uv sync --extra dev                     # or: pip install -e '.[dev]'
-cp homelake.example.toml homelake.toml
-uv run pytest
-uv run homelake sources
+cp homelake.example.toml homelake.toml  # source declarations (see below)
+uv run homelake init                    # create the catalog tables (idempotent)
+uv run pytest                           # uses its own database, homelake_test
 ```
 
-`src/homelake/catalog/schema.sql` only runs when the PostgreSQL volume is first created. After changing it, recreate the catalog with `docker compose down -v && docker compose up -d` (this wipes the catalog).
+`src/homelake/catalog/schema.sql` runs on the first boot of the PostgreSQL volume and on `homelake init` (safe to re-run; run it again after pulling schema changes). To start from scratch, run `homelake reset --yes`: it empties the catalog and deletes `data/lake/`.
+
+## Using the CLI
+
+Run every command from the repository root (paths in `homelake.toml` are relative to it). Lake files go to `data/lake/` (`LOCAL_ROOT`), the catalog to PostgreSQL (`PG_DSN`).
+
+The catalog and the lake belong together: the catalog remembers the lake location it was first used with and refuses any other, and `ingest` stops if committed files went missing (e.g. `data/lake/` was deleted). In both cases the error says what happened; `homelake reset --yes` starts over.
+
+| Command | What it does |
+|---|---|
+| `homelake sources` | List the sources declared in `homelake.toml` |
+| `homelake ingest [SOURCE]` | Ingest new or changed items of `mode = "ingest"` sources (all, or one) |
+| `homelake sql "SELECT ..." [--as-of DATASET=SNAPSHOT]` | One query over datasets, federated sources and the catalog (`hl.*`) |
+| `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
+| `homelake history DATASET` | Schema versions and snapshots of a dataset |
+| `homelake init` | Create or update the catalog tables and bind the catalog to the lake |
+| `homelake reset --yes` | Empty the catalog and delete the lake (start over) |
+
+`monitor`, `compact` and `gc` are not implemented yet.
+
+### 1. Ingest live data (no local files needed)
+
+The example config ingests outdoor weather and air quality for Aveiro (Open-Meteo) and federates the day-ahead electricity price for Portugal (Energy-Charts). All three are free, need no key, and expose a UTC `time` column.
+
+```bash
+uv run homelake ingest
+uv run homelake sql "SELECT * FROM weather ORDER BY time DESC LIMIT 5"
+
+# Cheapest hours to run the washing machine, with temperature and air quality
+uv run homelake sql "
+  SELECT date_trunc('hour', p.time) AS hour, round(avg(p.price), 1) AS eur_mwh,
+         any_value(w.temperature_2m) AS temp_c, any_value(a.european_aqi) AS aqi
+  FROM energy_price p
+  JOIN weather w     ON w.time = date_trunc('hour', p.time)
+  JOIN air_quality a ON a.time = date_trunc('hour', p.time)
+  GROUP BY 1 ORDER BY eur_mwh LIMIT 5"
+```
+
+Each query only prepares the datasets and sources it reads, so a federated API is called only by queries that use it. A source that cannot be read (e.g. `products_parquet` before you add files, or an API that is down) is skipped with a warning; the rest still works. Running `ingest` again skips responses that did not change. The raw API responses are kept in `data/lake/bronze/`.
+
+### 2. Ingest files and watch the schema evolve
+
+```bash
+mkdir -p data/raw/sales
+printf 'id,customer_id,amount\n1,10,5.5\n2,11,7.0\n' > data/raw/sales/2026-12-01.csv
+uv run homelake ingest sales_csv          # schema v1, snapshot 1
+
+printf 'id,customer_id,amount,channel\n3,10,1.0,web\n' > data/raw/sales/2026-12-02.csv
+uv run homelake ingest sales_csv          # new column -> schema v2, snapshot 2
+
+uv run homelake sql "SELECT * FROM sales_csv ORDER BY id"   # old rows: channel = NULL
+uv run homelake sql "SELECT * FROM sales_csv" --as-of sales_csv=1  # time travel
+uv run homelake history sales_csv
+```
+
+### 3. Query the catalog
+
+```bash
+uv run homelake sql "SELECT * FROM hl.datasets"
+uv run homelake sql "SELECT * FROM hl.data_files WHERE removed_snapshot IS NULL"
+uv run homelake sql "SELECT * FROM hl.quarantine"   # breaking schema changes land here
+```
+
+### Declaring sources
+
+Each `[sources.<name>]` in `homelake.toml` is one source:
+
+| Key | Meaning |
+|---|---|
+| `kind` | Connector: `csv`, `json`, `parquet`, `postgres`, `api` (Excel, XML, PDF, Avro and ORC are not implemented yet) |
+| `uri` | Where the data is: a glob, a PostgreSQL DSN or a URL |
+| `mode` | `ingest` (copied to Parquet: snapshots, schema evolution, compaction) or `federate` (read in place on every query, always fresh) |
+| `dataset` | Dataset the source feeds (default: the source name). Several sources can share one, e.g. CSV + JSON of the same entity |
+| `options` | Passed to the connector, e.g. `delim` for CSV, `tables` for PostgreSQL, `records_path` and `time_column` for APIs, `partition_by` for ingest |
 
 ## Scope
 
