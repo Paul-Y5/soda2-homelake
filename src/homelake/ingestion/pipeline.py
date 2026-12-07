@@ -60,7 +60,7 @@ def ingest_item(
     rel = connector.relation(con, item)
     incoming: Schema = list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
 
-    _bronze_copy(store, dataset, item)
+    _bronze_copy(store, connector, dataset, item)
 
     version, current = catalog.current_schema(dataset)
     plan = decide(current, diff_schemas(current, incoming), incoming)
@@ -82,12 +82,16 @@ def ingest_item(
     return IngestResult(item.key, decision, snapshot_id, sum(f.row_count for f in files))
 
 
-def _bronze_copy(store: ObjectStore, dataset: str, item: SourceItem) -> None:
-    # Only file sources have raw bytes to keep. EXPLORE: snapshot DB tables / API
-    # pages to bronze too, so they can be replayed.
+def _bronze_copy(store: ObjectStore, connector: Connector, dataset: str, item: SourceItem) -> None:
+    """Keep what arrived, as-is: files are copied from disk, other items (API
+    responses) come from connector.raw(). EXPLORE: snapshot DB tables to bronze
+    too (e.g. COPY TO Parquet), so they can be replayed."""
+    prefix = f"{Layer.BRONZE.value}/{dataset}/{uuid.uuid4().hex}-"
     if os.path.isfile(item.key):
-        name = os.path.basename(item.key)
-        store.put(item.key, f"{Layer.BRONZE.value}/{dataset}/{uuid.uuid4().hex}-{name}")
+        store.put(item.key, prefix + os.path.basename(item.key))
+    elif (raw := connector.raw(item)) is not None:
+        name, data = raw
+        store.put_bytes(prefix + name, data)
 
 
 def _write_files(

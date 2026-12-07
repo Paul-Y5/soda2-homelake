@@ -34,3 +34,25 @@ uri = "postgresql://homelake:homelake@localhost:5432/homelake"
 mode = "federate"
 options = { tables = ["public.customers"] }
 
+# ---- Home context APIs (free, no key). Location: Aveiro. All times in UTC. ----
+# Outdoor weather around the home (Open-Meteo).
+[sources.weather]
+kind = "api"
+uri = "https://api.open-meteo.com/v1/forecast?latitude=40.64&longitude=-8.65&hourly=temperature_2m,relative_humidity_2m,precipitation,cloud_cover&past_days=1&forecast_days=1&timezone=UTC"
+mode = "ingest"
+options = { records_path = "hourly", time_column = "time" }
+
+# Outdoor air quality, e.g. to decide when to ventilate (Open-Meteo Air Quality).
+[sources.air_quality]
+kind = "api"
+uri = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=40.64&longitude=-8.65&hourly=pm10,pm2_5,european_aqi&past_days=1&forecast_days=1&timezone=UTC"
+mode = "ingest"
+options = { records_path = "hourly", time_column = "time" }
+
+# Day-ahead electricity price for Portugal, EUR/MWh every 15 min (Energy-Charts,
+# Fraunhofer ISE). Licence: private and internal use only.
+[sources.energy_price]
+kind = "api"
+uri = "https://api.energy-charts.info/price?bzn=PT"
+mode = "federate"
+options = { time_column = "unix_seconds" }

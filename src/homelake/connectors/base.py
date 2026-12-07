@@ -32,6 +32,15 @@ class Connector(ABC):
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
         """A DuckDB relation over one item. Used both for ingestion and for federation."""
 
+    def raw(self, item: SourceItem) -> tuple[str, bytes] | None:
+        """(file name, bytes) of what the source returned, for the bronze copy.
+
+        Only needed for non-file items (API responses...): file items are copied
+        straight from disk. Must return the same bytes relation() read, so bronze and
+        silver always agree. None = nothing to keep (e.g. a database table).
+        """
+        return None
+
     def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:
         rel = self.relation(con, item)
         return list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
