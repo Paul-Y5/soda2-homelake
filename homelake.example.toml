@@ -1,7 +1,7 @@
 # Source declarations. Copy to homelake.toml.
 # mode = "ingest"   -> materialized into Parquet (schema evolution + compaction apply)
 # mode = "federate" -> queried in place (always fresh, no copy)
-# INNOVATE(#7): the same source can be declared both ways to compare latency/freshness.
+# The same source can be declared both ways to compare latency/freshness.
 
 [sources.sales_csv]
 kind = "csv"

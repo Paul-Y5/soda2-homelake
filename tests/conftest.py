@@ -11,7 +11,7 @@ def catalog():
     try:
         with psycopg.connect(settings.pg_dsn) as conn:
             conn.execute(
-                "TRUNCATE hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
+                "TRUNCATE hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
                 "hl.read_leases, hl.quarantine, hl.partition_stats RESTART IDENTITY CASCADE"
             )
     except psycopg.OperationalError:

@@ -82,8 +82,7 @@ experiments/    E1–E4 scripts and data generator
 tests/
 ```
 
-Code comments mark where the research goes:
-`INNOVATE(#n)` is a contribution (n = idea number in [state-of-art](docs/state-of-art.md#gaps--innovation-opportunities-for-homelake)), `EXPLORE` is an open question or alternative to test, and `TODO` is plain implementation work.
+Code comments: `EXPLORE` is an open question or alternative to test, and `TODO` is plain implementation work.
 
 ## Quick Start
 

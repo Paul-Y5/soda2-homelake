@@ -23,7 +23,7 @@ def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: l
     """CREATE VIEW over an explicit file list.
 
     union_by_name=true reconciles old files (lazy schema evolution): missing
-    columns become NULL. INNOVATE(#5): defaults/casts per schema version could be
+    columns become NULL. Defaults/casts per schema version could be
     applied here instead of only NULLs (e.g. renamed column -> COALESCE(new, old)).
     """
     files = ", ".join(f"'{u}'" for u in urls) or "''"
@@ -64,8 +64,8 @@ class QueryService:
     def sql(self, query: str, as_of: dict[str, int] | None = None):
         """Run a query and return an Arrow table.
 
-        INNOVATE: rewrite `FROM ds AS OF 42` -> pinned view (time travel in SQL).
-        INNOVATE(#2): parse touched partitions (EXPLAIN / filter pushdown) and call
+        Rewrite `FROM ds AS OF 42` -> pinned view (time travel in SQL).
+        Parse touched partitions (EXPLAIN / filter pushdown) and call
         catalog.record_read() so compaction learns the workload.
         """
         with self.session(as_of) as con:

@@ -52,7 +52,7 @@ def ingest_item(
        snapshot. An append removes nothing, so it cannot really conflict; the file's
        schema_version stays valid because versions are only ever added.
 
-    INNOVATE(#3): ingestion is what *creates* small files. EXPLORE: a write-side
+    Ingestion is what *creates* small files. EXPLORE: a write-side
     buffer (micro-batch until N MB or T seconds) and compare "prevent" vs "cure"
     (compaction) in experiment E3.
     """

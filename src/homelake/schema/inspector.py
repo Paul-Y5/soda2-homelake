@@ -1,6 +1,6 @@
 """Schema Inspector: compare incoming vs current schema and classify each change.
 
-INNOVATE(#4): the classification itself is a contribution — most lakehouses only
+The classification itself is a contribution — most lakehouses only
 allow "add column" automatically. We classify every change and attach a policy.
 """
 
@@ -32,7 +32,7 @@ def diff_schemas(current: Schema, incoming: Schema) -> list[SchemaChange]:
     Baseline: name-based matching. Renames are NOT detected here, so a rename
     shows up as DROP_COLUMN + ADD_COLUMN.
 
-    INNOVATE(#4): rename detection heuristics, e.g.
+    Rename detection heuristics, e.g.
       - same type + same position + one drop/one add in the same diff
       - name similarity (Levenshtein / token overlap: "cust_id" ~ "customer_id")
       - value overlap: sample the dropped and added columns, compare distributions

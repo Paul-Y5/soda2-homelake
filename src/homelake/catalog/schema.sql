@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS hl.datasets (
     current_schema_version   INT NOT NULL DEFAULT 0
 );
 
--- INNOVATE(#6): schema history is queryable with plain SQL (demo: list versions + diffs).
+-- Schema history is queryable with plain SQL (demo: list versions + diffs).
 CREATE TABLE IF NOT EXISTS hl.schema_versions (
     dataset_id  INT REFERENCES hl.datasets,
     version     INT NOT NULL,
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS hl.quarantine (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- INNOVATE(#2): per-partition query stats feed the workload-aware compaction score.
+-- Per-partition query stats feed the workload-aware compaction score.
 CREATE TABLE IF NOT EXISTS hl.partition_stats (
     dataset_id  INT REFERENCES hl.datasets,
     partition   TEXT NOT NULL,

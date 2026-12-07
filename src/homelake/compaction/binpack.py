@@ -8,7 +8,7 @@ def first_fit_decreasing(sizes: dict[str, int], target: int) -> list[list[str]]:
 
     Returns groups of file paths; singletons are dropped (nothing to merge).
 
-    INNOVATE(#3) / EXPLORE:
+    EXPLORE:
       - Parquet output size != sum of input sizes (compression changes): calibrate
         with a ratio learned from previous compactions.
       - Sort inputs by a clustering key before writing (Z-order / sort by time) so the
