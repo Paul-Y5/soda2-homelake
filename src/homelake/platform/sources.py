@@ -17,6 +17,7 @@ def load_sources(path: str | Path = "homelake.toml") -> list[SourceSpec]:
             uri=s["uri"],
             options=s.get("options", {}),
             mode=s.get("mode", "ingest"),
+            dataset=s.get("dataset", ""),
         )
         for name, s in data.get("sources", {}).items()
     ]
