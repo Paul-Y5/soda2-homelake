@@ -73,7 +73,7 @@ def ingest_item(
         version = catalog.add_schema_version(dataset, plan.merged, plan.changes)
         decision = Decision.EVOLVE
 
-    files = _write_files(con, store, dataset, rel, dict(plan.merged), partition_by or [], version)
+    files = write_files(con, store, dataset, rel, dict(plan.merged), partition_by or [], version)
     try:
         # Provenance: `homelake rebuild` replays the bronze copy with this connector.
         spec = connector.spec
@@ -104,7 +104,7 @@ def _bronze_copy(
     return None
 
 
-def _write_files(
+def write_files(
     con: duckdb.DuckDBPyConnection,
     store: ObjectStore,
     dataset: str,
@@ -204,7 +204,7 @@ def rebuild(
         for _, s in log:
             spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
             rel = connector_for(spec).replay(con, store, s["bronze"])
-            files += _write_files(con, store, dataset, rel, dict(schema), partition_by, version)
+            files += write_files(con, store, dataset, rel, dict(schema), partition_by, version)
         snapshot_id = catalog.commit(
             dataset,
             base,

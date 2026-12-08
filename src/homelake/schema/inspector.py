@@ -20,10 +20,21 @@ _WIDENING: dict[str, set[str]] = {
 
 
 def is_widening(old: str, new: str) -> bool:
+    """Lossless promotion of a column's type. Not X -> VARCHAR: every value can be
+    stored as text, but queries written for the typed column (sum(value), ts > ...)
+    stop binding, so it breaks compatibility (found by experiment E2)."""
     old, new = old.upper(), new.upper()
-    if new == "VARCHAR":
-        return True  # anything can be read as text (lossy for semantics; flag in report)
     return new in _WIDENING.get(old, set())
+
+
+def fits(incoming: str, column: str) -> bool:
+    """A value of type `incoming` can be written to a `column` column without
+    changing it: same type, a narrower one, or any type into a VARCHAR column."""
+    return (
+        incoming.upper() == column.upper()
+        or column.upper() == "VARCHAR"
+        or is_widening(incoming, column)
+    )
 
 
 def diff_schemas(current: Schema, incoming: Schema) -> list[SchemaChange]:
@@ -50,7 +61,7 @@ def diff_schemas(current: Schema, incoming: Schema) -> list[SchemaChange]:
         if col not in cur:
             changes.append(SchemaChange(ChangeKind.ADD_COLUMN, col, None, new_t))
         elif cur[col] != new_t:
-            if is_widening(new_t, cur[col]):
+            if fits(new_t, cur[col]):
                 # Narrower incoming type still fits the current column (e.g. a CSV
                 # with only whole numbers sniffs as BIGINT for a DOUBLE column).
                 # Not a change: ingestion casts it to the current type.

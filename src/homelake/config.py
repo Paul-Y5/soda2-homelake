@@ -21,6 +21,10 @@ class Settings:
     # (row width, query pattern) — see "Segment-Level Adaptive Data Layout" in state-of-art.
     target_file_mb: int = int(os.getenv("TARGET_FILE_MB", "128"))
     small_file_mb: int = int(os.getenv("SMALL_FILE_MB", "16"))
+    # Compaction throttle: input MB rewritten per cycle, 0 = no limit.
+    compact_max_mb: int = int(os.getenv("COMPACT_MAX_MB", "0"))
+    # How fast past reads stop counting in the workload-aware score.
+    reads_half_life_seconds: int = int(os.getenv("READS_HALF_LIFE_SECONDS", "3600"))
     gc_retention_seconds: int = int(os.getenv("GC_RETENTION_SECONDS", "600"))
 
 

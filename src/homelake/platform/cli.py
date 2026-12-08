@@ -4,9 +4,11 @@ can be driven step by step from a terminal during the presentation.
     homelake init                 create catalog tables
     homelake sources              list declared sources (homelake.toml)
     homelake ingest [SOURCE]      run one ingestion pass (new/changed items only)
-    homelake monitor              poll sources forever
-    homelake compact [--loop]     run the compaction middleware
-    homelake gc                   delete unreferenced tombstoned files
+    homelake monitor              ingest new/changed items as they appear (Ctrl-C to stop)
+    homelake source add NAME URI  declare a source in homelake.toml (kind from the URI)
+    homelake source remove NAME   delete a source declaration
+    homelake compact [DATASET]    merge small files (--loop to keep running)
+    homelake gc [--dry-run]       delete files no snapshot or reader needs anymore
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
@@ -18,17 +20,29 @@ can be driven step by step from a terminal during the presentation.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import shutil
+import signal
 import sys
+import time
 
 import duckdb
 
 from homelake.catalog import Catalog, CommitConflict, LakeMismatch
+from homelake.compaction.compactor import Compactor
+from homelake.compaction.gc import ORPHAN_MIN_AGE_S, collect
 from homelake.config import settings
-from homelake.connectors import connector_for
-from homelake.ingestion import ingest_item, rebuild
+from homelake.connectors import REGISTRY, connector_for
+from homelake.ingestion import rebuild
+from homelake.ingestion.monitor import API_INTERVAL_S, Monitor, ingest_source
 from homelake.models import Layer, SourceSpec
-from homelake.platform.sources import load_sources
+from homelake.platform.sources import (
+    add_source,
+    infer_kind,
+    load_sources,
+    parse_option,
+    remove_source,
+)
 from homelake.query import QueryService
 from homelake.query.service import referenced_names
 from homelake.storage import LocalStore, ObjectStore, make_store
@@ -44,9 +58,57 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init")
     sub.add_parser("sources")
     sub.add_parser("ingest").add_argument("source", nargs="?")
-    sub.add_parser("monitor")
-    sub.add_parser("compact").add_argument("--loop", action="store_true")
-    sub.add_parser("gc")
+    m = sub.add_parser("monitor")
+    m.add_argument("--interval", type=float, default=10.0, metavar="SECONDS", help="file sources")
+    m.add_argument(
+        "--api-interval", type=float, default=API_INTERVAL_S, metavar="SECONDS", help="API sources"
+    )
+    src = sub.add_parser("source").add_subparsers(dest="action", required=True)
+    add = src.add_parser("add", help="declare a source in the config file")
+    add.add_argument("name")
+    add.add_argument("uri", help="file, glob, folder, http(s) URL or postgresql:// DSN")
+    add.add_argument("--kind", choices=sorted(REGISTRY), help="default: from the URI")
+    add.add_argument("--mode", choices=["ingest", "federate"], default="ingest")
+    add.add_argument("--dataset", default="", help="dataset it feeds (default: NAME)")
+    add.add_argument(
+        "--option", action="append", default=[], metavar="KEY=VALUE", help="reader option"
+    )
+    add.add_argument("--no-check", action="store_true", help="do not read a sample first")
+    src.add_parser("remove", help="delete a source declaration").add_argument("name")
+    src.add_parser("list", help="same as `homelake sources`")
+    c = sub.add_parser("compact")
+    c.add_argument("dataset", nargs="?")
+    c.add_argument("--loop", action="store_true", help="keep compacting every --interval s")
+    c.add_argument("--interval", type=float, default=10.0, metavar="SECONDS")
+    c.add_argument(
+        "--min-files",
+        type=int,
+        default=5,
+        metavar="N",
+        help="compact a partition once it has N small files (default 5)",
+    )
+    c.add_argument(
+        "--policy",
+        choices=["workload", "baseline"],
+        default="workload",
+        help="workload: small files weighted by recent reads; baseline: small files only",
+    )
+    c.add_argument(
+        "--max-mb",
+        type=int,
+        default=None,
+        metavar="MB",
+        help="rewrite at most MB of input per cycle, hottest first (default COMPACT_MAX_MB, 0 = no limit)",
+    )
+    gc = sub.add_parser("gc")
+    gc.add_argument(
+        "--retention",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="keep files removed less than this long ago (default GC_RETENTION_SECONDS)",
+    )
+    gc.add_argument("--dry-run", action="store_true", help="list what would be deleted")
     q = sub.add_parser("sql")
     q.add_argument("query")
     q.add_argument("--as-of", action="append", default=[], metavar="DATASET=SNAPSHOT")
@@ -126,16 +188,74 @@ def cmd_ingest(args) -> int:
         _check_files(catalog, store, ds)
     con = duckdb.connect()
     for spec in specs:
-        partition_by = spec.options.pop("partition_by", None)  # not a reader option
-        connector = connector_for(spec)
-        seen = catalog.seen_items(spec.name)
-        new = [i for i in connector.discover() if seen.get(i.key) != i.fingerprint]
-        print(f"{spec.name} -> {spec.dataset}: {len(new)} new item(s)")
-        for item in new:
-            res = ingest_item(con, catalog, store, connector, spec.dataset, item, partition_by)
-            catalog.mark_seen(spec, item.key, item.fingerprint)
-            snap = f"snapshot {res.snapshot_id}" if res.snapshot_id else "not committed"
-            print(f"  {res.decision.value:10} {res.rows:>8} rows  {snap:14} {item.key}")
+        ingest_source(
+            con,
+            catalog,
+            store,
+            spec,
+            on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
+            on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
+        )
+    return 0
+
+
+def cmd_monitor(args) -> int:
+    catalog, store = _open()
+    monitor = Monitor(
+        lambda: load_sources(args.config),
+        catalog,
+        store,
+        args.interval,
+        args.api_interval,
+        check=lambda ds: _check_files(catalog, store, ds),
+    )
+    print(
+        f"watching the ingest sources in {args.config}: files every {args.interval:g} s, "
+        f"APIs every {args.api_interval:g} s (Ctrl-C to stop)",
+        flush=True,
+    )
+    # Stop as cleanly on SIGTERM (docker stop, kill) as on Ctrl-C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        for events in monitor.run_forever():
+            for e in events:
+                at = time.strftime("%H:%M:%S")
+                if e.error:
+                    print(f"{at} {e.source}: {e.error}", file=sys.stderr, flush=True)
+                else:
+                    print(
+                        f"{at} {e.source} -> {e.dataset}: {_ingested(e.result)} {e.item}",
+                        flush=True,  # a log file sees each item as it is ingested
+                    )
+    except KeyboardInterrupt:
+        print()
+    return 0
+
+
+def cmd_source(args) -> int:
+    if args.action == "list":
+        return cmd_sources(args)
+    if args.action == "remove":
+        remove_source(args.config, args.name)
+        print(
+            f"removed '{args.name}' from {args.config}. Data already ingested stays queryable; "
+            "`homelake reset --yes` drops everything"
+        )
+        return 0
+
+    kind, uri = infer_kind(args.uri, args.kind)
+    options = dict(parse_option(o) for o in args.option)
+    spec = SourceSpec(args.name, kind, uri, options, args.mode, args.dataset)
+    if not args.no_check:
+        _sample(spec)
+    add_source(args.config, spec)
+    print(f"added '{spec.name}' to {args.config}: {kind} {uri}, {spec.mode} -> {spec.dataset}")
+    if spec.mode == "ingest":
+        print(f"next: `homelake ingest {spec.name}` (or keep `homelake monitor` running)")
+    else:
+        print(
+            f'next: homelake sql "SELECT * FROM {spec.dataset if kind != "postgres" else spec.name}"'
+        )
     return 0
 
 
@@ -210,6 +330,59 @@ def cmd_rebuild(args) -> int:
     return 0
 
 
+def cmd_compact(args) -> int:
+    catalog, store = _open()
+    if args.min_files < 2:
+        raise ValueError("--min-files must be >= 2")
+    if args.max_mb is not None and args.max_mb < 0:
+        raise ValueError("--max-mb must be >= 0")
+    names = [args.dataset] if args.dataset else None
+    if args.dataset:
+        catalog.current_snapshot_id(args.dataset)  # KeyError if unknown
+    compactor = Compactor(catalog, store, settings, args.min_files, args.policy, args.max_mb)
+    cycles = (
+        compactor.run_forever(args.interval, names) if args.loop else [compactor.run_once(names)]
+    )
+    failed = False
+    try:
+        for results in cycles:
+            for r in results:
+                later = f", {r.deferred} bin(s) left for the next cycle" if r.deferred else ""
+                if r.error:
+                    failed = True
+                    print(f"{r.dataset}: {r.error}", file=sys.stderr)
+                elif r.snapshot_id is not None:
+                    print(
+                        f"{r.dataset}: {r.inputs} file(s) in {r.partitions} partition(s) -> "
+                        f"{r.outputs} file(s), {_kb(r.bytes_before)} -> {_kb(r.bytes_after)}, "
+                        f"snapshot {r.snapshot_id}{later}"
+                    )
+                elif r.deferred:
+                    print(f"{r.dataset}: over the --max-mb budget{later}")
+                elif not args.loop:
+                    print(f"{r.dataset}: nothing to compact")
+    except KeyboardInterrupt:
+        print()
+    return 1 if failed and not args.loop else 0
+
+
+def cmd_gc(args) -> int:
+    catalog, store = _open()
+    retention = settings.gc_retention_seconds if args.retention is None else args.retention
+    if retention < 0:
+        raise ValueError("--retention must be >= 0")
+    res = collect(catalog, store, retention, dry_run=args.dry_run)
+    verb = "would delete" if args.dry_run else "deleted"
+    if args.dry_run:
+        for key in res.tombstoned + res.orphans:
+            print(f"  {key}")
+    print(
+        f"{verb} {len(res.tombstoned)} tombstoned and {len(res.orphans)} orphan file(s) "
+        f"(retention {retention} s; orphans older than {max(retention, ORPHAN_MIN_AGE_S)} s)"
+    )
+    return 0
+
+
 def cmd_studio(args) -> int:
     import subprocess
     from pathlib import Path
@@ -226,6 +399,10 @@ COMMANDS = {
     "shell": cmd_shell,
     "history": cmd_history,
     "rebuild": cmd_rebuild,
+    "monitor": cmd_monitor,
+    "source": cmd_source,
+    "compact": cmd_compact,
+    "gc": cmd_gc,
     "studio": cmd_studio,
     "reset": cmd_reset,
 }
@@ -286,6 +463,35 @@ def _run(con: duckdb.DuckDBPyConnection, query: str) -> None:
         print("ok")
         return
     rel.show(max_rows=MAX_ROWS)
+
+
+def _ingested(res) -> str:
+    snap = f"snapshot {res.snapshot_id}" if res.snapshot_id else "not committed"
+    return f"{res.decision.value:10} {res.rows:>8} rows  {snap:14}"
+
+
+def _sample(spec: SourceSpec) -> None:
+    """Read one item before writing the declaration, so a wrong path, URL or format
+    fails now instead of at the next ingest."""
+    options = {k: v for k, v in spec.options.items() if k != "partition_by"}
+    connector = connector_for(dataclasses.replace(spec, options=options))
+    try:
+        items = connector.discover()
+        if not items:
+            print(f"warning: nothing matches {spec.uri} yet; the source is added anyway")
+            return
+        rel = connector.relation(duckdb.connect(), items[0])
+        cols = ", ".join(f"{c} {t}" for c, t in zip(rel.columns, rel.types, strict=True))
+    except Exception as e:  # any reader error means a bad declaration
+        raise ValueError(
+            f"could not read {spec.uri} as {spec.kind}: {str(e).splitlines()[0]} "
+            "(fix it, or add with --no-check)"
+        ) from e
+    print(f"{len(items)} item(s), e.g. {items[0].key}: {cols}")
+
+
+def _kb(n: int) -> str:
+    return f"{n / 1024:.1f} KB"
 
 
 def _lit(s: str) -> str:

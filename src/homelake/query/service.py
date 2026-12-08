@@ -9,12 +9,14 @@ So a single query can join Parquet + CSV + PostgreSQL + catalog metadata.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import duckdb
 
 from homelake.catalog import Catalog
+from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
 from homelake.models import Snapshot, SourceSpec
 from homelake.storage import ObjectStore
@@ -41,19 +43,59 @@ def referenced_names(query: str) -> set[str] | None:
     cannot be parsed (the caller then prepares everything and DuckDB reports the
     error) or only inspects the session (SHOW TABLES, information_schema, duckdb_*()),
     which must see every table.
+
+    SELECTs are only parsed (json_serialize_sql), never bound: binding fails on valid
+    queries whose tables do not exist yet, e.g. `JOIN ... USING (col)`. Other
+    statements (CREATE TABLE AS ...) fall back to get_table_names.
     """
-    try:
-        names = duckdb.connect().get_table_names(query, qualified=True)
-    except duckdb.Error:
-        return None
-    out = set()
-    for name in names:
-        name = name.split(" AS ")[0]
-        first = name[1:].split('"', 1)[0] if name.startswith('"') else name.split(".", 1)[0]
-        out.add(first.lower())
+    con = duckdb.connect()
+    names = _parsed_tables(con, query)
+    if names is None:
+        try:
+            names = [_first_part(n) for n in con.get_table_names(query, qualified=True)]
+        except duckdb.Error:
+            return None
+    out = {n.lower() for n in names}
     if not out or out & {"information_schema", "pg_catalog"}:
         return None
     return out
+
+
+def _parsed_tables(con: duckdb.DuckDBPyConnection, query: str) -> list[str] | None:
+    """First name part of every table in a SELECT's parse tree; None if not a SELECT."""
+    try:
+        ((tree,),) = con.execute("SELECT json_serialize_sql(?)", [query]).fetchall()
+    except duckdb.Error:
+        return None
+    tree = json.loads(tree)
+    if tree.get("error"):
+        return None
+    found: list[str] = []
+    ctes: set[str] = set()  # WITH names are not tables
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "BASE_TABLE":
+                if node.get("catalog_name") or node.get("schema_name"):
+                    found.append(node.get("catalog_name") or node["schema_name"])
+                else:
+                    found.append(node["table_name"])
+            for entry in (node.get("cte_map") or {}).get("map", []):
+                ctes.add(entry["key"].lower())
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(tree)
+    return [n for n in found if n.lower() not in ctes]
+
+
+def _first_part(name: str) -> str:
+    """'crm.public.customers' -> 'crm'; '"My DS" AS x' -> 'My DS'."""
+    name = name.split(" AS ")[0]
+    return name[1:].split('"', 1)[0] if name.startswith('"') else name.split(".", 1)[0]
 
 
 class QueryService:
@@ -105,11 +147,17 @@ class QueryService:
                 urls = [self.store.url(f.path) for f in snap.files]
                 try:
                     con.execute(snapshot_view_sql(ds, snap, urls, cols))
+                    if only is not None and ds not in as_of:
+                        # A query (not the shell) reads the current files: tell the
+                        # compactor. The view lists files explicitly, so DuckDB opens
+                        # every partition of the dataset; all of them count as read.
+                        parts = sorted({f.partition for f in snap.files})
+                        self.catalog.record_read(ds, parts, settings.reads_half_life_seconds)
                 except duckdb.IOException as e:  # committed files gone (lake wiped/moved)
                     hint = (
                         f"`homelake rebuild {ds}` restores it"
                         if ds not in as_of
-                        else "files of an old snapshot are gone; rebuild restores only the current one"
+                        else "old snapshot files deleted (gc) or lost; rebuild restores only the current one"
                     )
                     self.skipped[ds] = f"{str(e).splitlines()[0]} ({hint})"
             self._federate_all(con, wanted)
@@ -182,4 +230,4 @@ class QueryService:
         catalog.record_read() so compaction learns the workload.
         """
         with self.session(as_of, referenced_names(query)) as con:
-            return con.sql(query).arrow()
+            return con.sql(query).to_arrow_table()  # drained before the session closes

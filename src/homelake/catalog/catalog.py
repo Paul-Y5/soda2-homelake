@@ -8,6 +8,7 @@ CommitConflict and the caller retries on top of the new snapshot.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -40,10 +41,23 @@ ALL_TABLES = (
 class Catalog:
     def __init__(self, dsn: str):
         self.dsn = dsn
+        self._local = threading.local()  # one connection per thread, reused
+
+    def _conn(self) -> psycopg.Connection:
+        """This thread's connection. Opening one costs ~7-10 ms and a query session
+        makes ~5 catalog calls per dataset, so a new connection per call was most of
+        a query's latency (E1). Autocommit: each _tx is an explicit transaction, and
+        an idle connection holds no locks (TRUNCATE in reset() is not blocked)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None or conn.closed or conn.broken:
+            conn = psycopg.connect(self.dsn, autocommit=True)
+            self._local.conn = conn
+        return conn
 
     @contextmanager
     def _tx(self) -> Iterator[psycopg.Cursor]:
-        with psycopg.connect(self.dsn) as conn, conn.cursor() as cur:
+        conn = self._conn()
+        with conn.transaction(), conn.cursor() as cur:
             yield cur  # commits on clean exit, rolls back on exception
 
     def init_schema(self) -> None:
@@ -403,10 +417,18 @@ class Catalog:
                 "UPDATE hl.data_files SET deleted_at = now() WHERE path = ANY(%s)", (paths,)
             )
 
+    def known_paths(self) -> set[str]:
+        """Every file any commit ever added; anything else in the lake is an orphan."""
+        with self._tx() as cur:
+            cur.execute("SELECT path FROM hl.data_files")
+            return {r[0] for r in cur.fetchall()}
+
     # ---- workload stats ---------------------------------------------------------
 
-    def record_read(self, dataset: str, partitions: list[str]) -> None:
-        """Feed partition_stats so compaction knows what is hot."""
+    def record_read(self, dataset: str, partitions: list[str], half_life_s: float = 3600) -> None:
+        """Feed partition_stats so compaction knows what is hot. Older reads are
+        decayed first (same half-life as partition_reads), so the count tracks the
+        recent workload, not the all-time one."""
         with self._tx() as cur:
             cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
             row = cur.fetchone()
@@ -415,7 +437,22 @@ class Catalog:
             cur.executemany(
                 "INSERT INTO hl.partition_stats (dataset_id, partition, reads, last_read) "
                 "VALUES (%s, %s, 1, now()) "
-                "ON CONFLICT (dataset_id, partition) "
-                "DO UPDATE SET reads = hl.partition_stats.reads + 1, last_read = now()",
-                [(row[0], p) for p in partitions],
+                "ON CONFLICT (dataset_id, partition) DO UPDATE SET "
+                "reads = round(hl.partition_stats.reads * power(0.5, "
+                "  extract(epoch FROM now() - hl.partition_stats.last_read) / %s)) + 1, "
+                "last_read = now()",
+                [(row[0], p, half_life_s) for p in partitions],
             )
+
+    def partition_reads(self, dataset: str, half_life_s: float) -> dict[str, float]:
+        """{partition: reads}, decayed by the time since the last read: a partition
+        read 100 times last week counts less than one read 10 times this hour."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT p.partition, p.reads * power(0.5, "
+                "  extract(epoch FROM now() - p.last_read) / %s) "
+                "FROM hl.partition_stats p JOIN hl.datasets d USING (dataset_id) "
+                "WHERE d.name = %s",
+                (half_life_s, dataset),
+            )
+            return {part: float(r) for part, r in cur.fetchall()}

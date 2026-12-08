@@ -26,7 +26,7 @@ Source: [`architecture.drawio`](architecture.drawio). The diagram shows the full
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
 | **Monitor** *(future work)* | Polls sources for new or changed files and schemas, then triggers ingestion. In the core scope ingestion is triggered manually with `homelake ingest`. |
 | **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. |
-| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × reads → bin-pack small files → rewrite to staging → commit a new snapshot → garbage-collect later. |
+| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`, fed by every query) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite to staging → commit a new snapshot → garbage-collect later. |
 
 ## Schema evolution
 
@@ -59,5 +59,5 @@ Old files are reconciled **lazily** at query time. Compaction rewrites them to t
 ## Decisions
 
 - **Formats:** all formats in the brief are covered by thin connectors. CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, API and PDF use small Python adapters. PDF is read as one row per page; table extraction is future work.
-- **GC:** by read leases plus a retention period (implemented in the catalog). Not compared experimentally.
+- **GC:** by read leases plus a retention period (`homelake gc`); also removes orphan files no commit references. Not compared experimentally.
 - **Storage:** RustFS. First task: a spike to confirm DuckDB `httpfs` works with it (globbing, multipart writes). If it fails, fall back to a local folder and keep S3 as a read-only source.
