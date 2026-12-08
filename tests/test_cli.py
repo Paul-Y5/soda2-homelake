@@ -171,3 +171,51 @@ def test_rebuild_restores_lost_silver(lake_cli, capsys):
     assert run("sql", "SELECT count(*) AS n FROM s") == 0
     assert "1" in capsys.readouterr().out
     assert run("rebuild", "nope") == 1
+
+
+def test_gc_after_rebuild(lake_cli, capsys):
+    run, use_lake = lake_cli
+    root = use_lake("lake")
+    assert run("ingest") == 0
+    old = {p for p in (root / "silver").rglob("*.parquet")}
+    assert run("rebuild", "s") == 0
+    capsys.readouterr()
+
+    assert run("gc") == 0  # default retention keeps the replaced file
+    assert "deleted 0 tombstoned" in capsys.readouterr().out
+    assert run("gc", "--retention", "0", "--dry-run") == 0
+    assert "would delete 1 tombstoned" in capsys.readouterr().out
+    assert all(p.exists() for p in old)
+
+    assert run("gc", "--retention", "0") == 0
+    assert not any(p.exists() for p in old)
+    assert any((root / "bronze").rglob("*.csv"))
+    assert run("sql", "SELECT count(*) FROM s") == 0
+    capsys.readouterr()
+    assert run("sql", "SELECT count(*) FROM s", "--as-of", "s=1") == 1  # time travel gone
+    assert "deleted (gc)" in capsys.readouterr().err
+
+
+def test_source_add_folder_then_ingest(lake_cli, tmp_path, capsys):
+    run, use_lake = lake_cli
+    use_lake("lake")
+    cfg = tmp_path / "homelake.toml"
+    folder = tmp_path / "sensors"
+    (folder / "2026-12").mkdir(parents=True)
+    (folder / "2026-12" / "a.csv").write_text("room,temp\nkitchen,21.5\n")
+    before = cfg.read_text()
+
+    assert run("source", "add", "sensors", str(folder), "--option", 'partition_by=["room"]') == 0
+    out = capsys.readouterr().out
+    assert "1 item(s)" in out and "temp DOUBLE" in out and "homelake ingest sensors" in out
+    assert run("ingest", "sensors") == 0
+    assert run("sql", "SELECT room, temp FROM sensors") == 0
+    assert "kitchen" in capsys.readouterr().out
+
+    (folder / "bad.json").write_text("{ nope")
+    assert run("source", "add", "broken", str(folder / "bad.json")) == 1
+    assert "could not read" in capsys.readouterr().err
+    assert run("source", "add", "sensors", str(folder)) == 1  # name taken
+    assert run("source", "remove", "sensors") == 0
+    assert cfg.read_text() == before
+    assert run("sql", "SELECT count(*) FROM sensors") == 0  # ingested data stays

@@ -1,6 +1,18 @@
+import dataclasses
+
+import duckdb
 import pytest
 
+from homelake.catalog import CommitConflict
 from homelake.compaction import PartitionStats, first_fit_decreasing, score
+from homelake.compaction.compactor import Bin, Compactor
+from homelake.compaction.gc import collect
+from homelake.config import settings
+from homelake.connectors import SourceItem, connector_for
+from homelake.ingestion import ingest_item
+from homelake.models import DataFile, SourceSpec
+from homelake.query import QueryService
+from homelake.storage import LocalStore
 
 MB = 1024 * 1024
 
@@ -21,7 +33,183 @@ def test_score_threshold():
     assert score(p) == 0.0
 
 
+def test_score_weights_recent_reads():
+    cold = PartitionStats("ds", "a", small_files=6, total_files=6, total_bytes=6 * MB)
+    hot = dataclasses.replace(cold, reads_recent=20)
+    assert score(hot) > score(cold) == 6.0
+    assert score(hot, policy="baseline") == score(cold, policy="baseline") == 6.0
+    with pytest.raises(ValueError):
+        score(cold, policy="nope")
+
+
+def test_throttle_takes_best_bins_within_budget(catalog):
+    c = Compactor(catalog, None, settings, max_mb=10)
+    files = [DataFile(f"f{i}", "", 4 * MB, 1, 1) for i in range(4)]
+    bins = [
+        Bin("cold", 1.0, files[:1]),
+        Bin("hot", 9.0, files[1:2]),
+        Bin("big", 5.0, files[2:4]),  # 8 MB: no longer fits after `hot`
+    ]
+    assert [b.dataset for b in c.throttle(bins)] == ["hot", "cold"]
+    c.max_bytes = 1  # smaller than any bin: the best one still runs
+    assert [b.dataset for b in c.throttle(bins)] == ["hot"]
+    c.max_bytes = 0  # no limit
+    assert len(c.throttle(bins)) == 3
+
+
+@pytest.fixture
+def lake(catalog, tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    store = LocalStore(str(tmp_path / "lake"))
+    con = duckdb.connect()
+    spec = SourceSpec(name="src", kind="csv", uri=str(raw / "*.csv"))
+
+    def ingest(name, text, partition_by=None, dataset="ev"):
+        (raw / name).write_text(text)
+        item = SourceItem(key=str(raw / name), fingerprint="x")
+        ingest_item(con, catalog, store, connector_for(spec), dataset, item, partition_by)
+
+    def rows(snapshot=None):
+        files = catalog.snapshot("ev", snapshot).files
+        urls = [store.url(f.path) for f in files]
+        return con.sql(
+            f"SELECT * FROM read_parquet({urls}, union_by_name = true) ORDER BY id"
+        ).fetchall()
+
+    return ingest, rows, catalog, store
+
+
+def compactor(catalog, store, min_files=2):
+    return Compactor(catalog, store, settings, min_small_files=min_files)
+
+
 @pytest.mark.integration
-def test_compaction_does_not_disrupt_queries():
-    """E4: loop queries while compacting; expect 0 errors and identical results."""
-    pytest.skip("TODO: needs Catalog + Compactor implemented")
+def test_compact_merges_small_files_per_partition(lake):
+    ingest, rows, catalog, store = lake
+    for i in range(3):
+        ingest(f"a{i}.csv", f"id,room\n{i},kitchen\n{10 + i},bath\n", partition_by=["room"])
+    ingest("b.csv", "id,room,temp\n20,kitchen,21.5\n", partition_by=["room"])  # schema v2
+    before = rows()
+    assert len(catalog.snapshot("ev").files) == 7
+
+    res = compactor(catalog, store).compact("ev")
+    assert (res.snapshot_id, res.inputs, res.outputs, res.partitions) == (5, 7, 2, 2)
+    files = catalog.snapshot("ev").files
+    assert sorted(f.partition for f in files) == ["room=bath", "room=kitchen"]
+    assert {f.schema_version for f in files} == {2}  # old files migrated to the latest schema
+    assert rows() == before
+    assert rows(4) == before  # time travel to before compaction still works
+    assert compactor(catalog, store).compact("ev").snapshot_id is None  # nothing left
+
+
+@pytest.mark.integration
+def test_compact_waits_for_enough_small_files(lake):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id\n1\n")
+    ingest("b.csv", "id\n2\n")
+    assert compactor(catalog, store, min_files=3).compact("ev").snapshot_id is None
+    assert compactor(catalog, store, min_files=2).compact("ev").snapshot_id == 3
+
+
+@pytest.mark.integration
+def test_compact_rebases_over_a_concurrent_append(lake, monkeypatch):
+    ingest, rows, catalog, store = lake
+    ingest("a.csv", "id\n1\n")
+    ingest("b.csv", "id\n2\n")
+    real_commit = catalog.commit
+
+    def append_first(*a, **kw):  # another writer commits while compaction rewrites
+        monkeypatch.setattr(catalog, "commit", real_commit)
+        ingest("c.csv", "id\n3\n")
+        return real_commit(*a, **kw)
+
+    monkeypatch.setattr(catalog, "commit", append_first)
+    res = compactor(catalog, store).compact("ev")
+    assert res.snapshot_id == 4  # on top of the append (3), not a conflict
+    assert rows() == [(1,), (2,), (3,)]
+    assert len(catalog.snapshot("ev").files) == 2
+
+
+@pytest.mark.integration
+def test_compact_gives_up_if_inputs_were_replaced(lake, monkeypatch):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id\n1\n")
+    ingest("b.csv", "id\n2\n")
+    real_commit = catalog.commit
+
+    def other_compaction_first(*a, **kw):
+        monkeypatch.setattr(catalog, "commit", real_commit)
+        compactor(catalog, store).compact("ev")
+        return real_commit(*a, **kw)
+
+    monkeypatch.setattr(catalog, "commit", other_compaction_first)
+    with pytest.raises(CommitConflict):
+        compactor(catalog, store).compact("ev")
+    committed = catalog.known_paths()
+    assert {k for k, _ in store.list("silver/ev")} <= committed  # loser's outputs cleaned up
+
+
+@pytest.mark.integration
+def test_compaction_does_not_disrupt_queries(lake):
+    """E4: a query running during compaction + GC keeps its snapshot and its files."""
+    ingest, _, catalog, store = lake
+    for i in range(4):
+        ingest(f"a{i}.csv", f"id,v\n{i},{i * 1.5}\n")
+    qs = QueryService(catalog, store, [])
+    with qs.session() as con:
+        expected = con.sql("SELECT sum(v), count(*) FROM ev").fetchall()
+        compactor(catalog, store).compact("ev")
+        assert collect(catalog, store, 0).tombstoned == []  # the lease pins the inputs
+        assert con.sql("SELECT sum(v), count(*) FROM ev").fetchall() == expected
+    assert len(collect(catalog, store, 0).tombstoned) == 4  # query done: inputs can go
+    with qs.session() as con:
+        assert con.sql("SELECT sum(v), count(*) FROM ev").fetchall() == expected
+
+
+@pytest.mark.integration
+def test_queries_feed_the_workload_stats(lake):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id,room\n1,kitchen\n2,bath\n", partition_by=["room"])
+    qs = QueryService(catalog, store, [])
+    with qs.session(only={"ev"}):
+        pass
+    with qs.session(only={"ev"}):
+        pass
+    with qs.session():  # the shell prepares everything but has not read anything yet
+        pass
+    with qs.session({"ev": 1}, only={"ev"}):  # time travel reads old files, not current ones
+        pass
+    reads = catalog.partition_reads("ev", 3600)
+    assert reads == pytest.approx({"room=bath": 2, "room=kitchen": 2}, rel=1e-3)
+
+
+@pytest.mark.integration
+def test_old_reads_fade(catalog):
+    catalog.ensure_dataset("ds")
+    catalog.record_read("ds", ["p"])
+    with catalog._tx() as cur:  # pretend: 8 reads, the last one an hour ago
+        cur.execute("UPDATE hl.partition_stats SET reads = 8, last_read = now() - interval '1h'")
+    assert catalog.partition_reads("ds", 3600)["p"] == pytest.approx(4, rel=1e-3)
+    catalog.record_read("ds", ["p"], half_life_s=3600)  # 8 halved, plus this read
+    assert catalog.partition_reads("ds", 3600)["p"] == pytest.approx(5, rel=1e-3)
+
+
+@pytest.mark.integration
+def test_throttle_compacts_the_hot_dataset_first(lake):
+    ingest, _, catalog, store = lake
+    for ds in ("cold", "hot"):
+        for i in range(2):
+            ingest(f"{ds}{i}.csv", f"id\n{i}\n", dataset=ds)
+    catalog.record_read("hot", [""])
+
+    c = compactor(catalog, store)
+    c.max_bytes = 1  # room for one bin per cycle
+    first = {r.dataset: r for r in c.run_once()}
+    assert first["hot"].snapshot_id == 3 and first["cold"].snapshot_id is None
+    assert first["cold"].deferred == 1
+    second = {r.dataset: r for r in c.run_once()}
+    assert second["cold"].snapshot_id == 3 and second["hot"].snapshot_id is None
+
+    baseline = Compactor(catalog, store, settings, 2, policy="baseline")
+    assert baseline.plan("cold", 3) == []  # already compacted: one file left

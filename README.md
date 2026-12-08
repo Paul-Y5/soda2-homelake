@@ -107,16 +107,29 @@ Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw
 
 | Command | What it does |
 |---|---|
-| `homelake sources` | List the sources declared in `homelake.toml` |
+| `homelake sources` | List the sources declared in `homelake.toml` (also `homelake source list`) |
+| `homelake source add NAME URI [--kind K] [--mode M] [--dataset D] [--option K=V]` | Declare a source in `homelake.toml`, after reading a sample of it |
+| `homelake source remove NAME` | Delete a source declaration (data already ingested stays) |
 | `homelake ingest [SOURCE]` | Ingest new or changed items of `mode = "ingest"` sources (all, or one) |
+| `homelake monitor [--interval S] [--api-interval S]` | Keep ingesting new or changed items as they appear (Ctrl-C to stop) |
 | `homelake sql "SELECT ..." [--as-of DATASET=SNAPSHOT]` | One query over datasets, federated sources and the catalog (`hl.*`) |
 | `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
 | `homelake history DATASET` | Schema versions and snapshots of a dataset |
 | `homelake rebuild DATASET` | Regenerate a dataset's silver files from its bronze copies |
+| `homelake compact [DATASET] [--min-files N] [--max-mb MB] [--policy workload\|baseline] [--loop]` | Merge small files into larger Parquet files, one new snapshot per dataset |
+| `homelake gc [--retention SECONDS] [--dry-run]` | Delete silver files no snapshot or running query needs anymore |
 | `homelake init` | Create or update the catalog tables and bind the catalog to the lake |
 | `homelake reset --yes` | Empty the catalog and delete the lake (start over) |
 
-`monitor`, `compact` and `gc` are not implemented yet.
+`gc` deletes files replaced by a commit (e.g. by `rebuild`) once they are older than the retention (`GC_RETENTION_SECONDS`, default 600) and no running query reads them, plus files no commit references (crashed ingestions). Time travel to snapshots whose files were collected stops working; bronze is never deleted.
+
+`compact` merges a partition's small files (below `SMALL_FILE_MB`) into files of up to `TARGET_FILE_MB` once it has `--min-files` of them (default 5), casting old files to the latest schema. Queries already running keep reading their snapshot; the merged files stay on disk until `gc` removes them.
+
+- **What first:** every `homelake sql` query records which partitions it read (`hl.partition_stats`, halved every `READS_HALF_LIFE_SECONDS`, default 1 h). The default `workload` policy scores a partition as small files × (1 + log(1 + recent reads)), so the partitions queries actually use are compacted first; `--policy baseline` counts small files only.
+- **How much:** `--max-mb` (or `COMPACT_MAX_MB`) caps the input rewritten per cycle; the highest-scoring work of all datasets goes first and the rest waits for the next cycle. Default 0 = no limit.
+- `--loop` repeats every `--interval` seconds (Ctrl-C to stop): the background middleware, with the throttle keeping each cycle short.
+
+`monitor` polls the ingest sources (files every `--interval`, default 10 s; APIs every `--api-interval`, default 300 s) and ingests what changed, printing one line per item. It re-reads `homelake.toml` every cycle, so `homelake source add` takes effect without a restart. A source that fails (API down, malformed file) is reported once and retried on the next poll; the others keep going.
 
 ### 1. Ingest live data (no local files needed)
 
@@ -154,6 +167,9 @@ uv run homelake history sales_csv
 
 rm -r data/lake/silver/sales_csv                 # lose the Parquet files...
 uv run homelake rebuild sales_csv                # ...and rebuild them from bronze
+
+uv run homelake compact sales_csv --min-files 2  # merge the 2 small files into 1
+uv run homelake gc --retention 0                 # delete the replaced files now
 ```
 
 ### 3. Query the catalog
@@ -166,7 +182,16 @@ uv run homelake sql "SELECT * FROM hl.quarantine"   # breaking schema changes la
 
 ### Declaring sources
 
-Each `[sources.<name>]` in `homelake.toml` is one source:
+Each `[sources.<name>]` in `homelake.toml` is one source. Edit the file, or let the CLI write the block; it guesses `kind` from the URI and reads a sample first, so a wrong path, URL or format fails right away:
+
+```bash
+uv run homelake source add sensors data/raw/sensors                # folder -> data/raw/sensors/**/*.csv
+uv run homelake source add inbox data/raw/inbox --kind json        # empty folder: files land later
+uv run homelake source add prices "https://api.example/prices" --mode federate \
+    --option records_path=data --option time_column=time
+uv run homelake source add rooms data/raw/rooms/*.csv --option 'partition_by=["room"]'
+uv run homelake source remove sensors
+```
 
 | Key | Meaning |
 |---|---|

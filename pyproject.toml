@@ -19,6 +19,8 @@ dependencies = [
 # Demo UI (see platform/studio.py)
 studio = ["streamlit>=1.40"]
 dev = ["pytest>=8", "ruff>=0.6"]
+# Figures for the report (experiments/plots.py)
+experiments = ["matplotlib>=3.9"]
 
 [project.scripts]
 homelake = "homelake.platform.cli:main"
