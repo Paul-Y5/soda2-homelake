@@ -230,4 +230,4 @@ class QueryService:
         catalog.record_read() so compaction learns the workload.
         """
         with self.session(as_of, referenced_names(query)) as con:
-            return con.sql(query).arrow()
+            return con.sql(query).to_arrow_table()  # drained before the session closes

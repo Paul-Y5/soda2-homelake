@@ -28,8 +28,8 @@ def _lake(catalog, tmp_path):
 
 def test_gc_deletes_tombstoned_and_orphans_only(catalog, tmp_path):
     store, a, b = _lake(catalog, tmp_path)
-    staged = _file(store, "_staging/silver/ds/c.parquet", age_s=3600)
-    stray = _file(store, "silver/ds/d.parquet", age_s=3600)
+    staged = _file(store, "_staging/silver/ds/c.parquet", age_s=7200)
+    stray = _file(store, "silver/ds/d.parquet", age_s=7200)
     fresh = _file(store, "silver/ds/e.parquet")  # a running ingestion's, not committed yet
     bronze = _file(store, "bronze/ds/raw.csv", age_s=3600)
 
@@ -41,7 +41,8 @@ def test_gc_deletes_tombstoned_and_orphans_only(catalog, tmp_path):
     assert sorted(res.orphans) == [staged, stray]
 
     res = collect(catalog, store, 0)
-    assert res.tombstoned == [a] and res.orphans == [fresh]
+    assert res.tombstoned == [a] and res.orphans == []  # a writer may still commit `fresh`
+    assert collect(catalog, store, 0, orphan_age_s=0).orphans == [fresh]
     left = {k for k, _ in store.list("")}
     assert left == {b, bronze}
     assert collect(catalog, store, 0).tombstoned == []  # marked deleted

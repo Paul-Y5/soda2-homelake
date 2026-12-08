@@ -5,7 +5,9 @@ Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommit
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -47,6 +49,16 @@ class ObjectStore(Protocol):
     def delete(self, keys: list[str]) -> None: ...
 
 
+def _stat(p: Path) -> os.stat_result | None:
+    """stat of a regular file, None if it is not one or is gone: a writer may move a
+    file out of _staging/ between listing and stat (GC runs next to ingestion)."""
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
 class LocalStore:
     """Folder-backed store, for tests and offline demos."""
 
@@ -67,14 +79,18 @@ class LocalStore:
         if not base.exists():
             return []
         return [
-            (str(p.relative_to(self.root)), p.stat().st_size)
+            (str(p.relative_to(self.root)), st.st_size)
             for p in base.rglob("*")
-            if p.is_file()
+            if (st := _stat(p)) is not None
         ]
 
     def stale(self, prefix: str, older_than_s: int) -> list[str]:
         cutoff = time.time() - older_than_s
-        return [k for k, _ in self.list(prefix) if (self.root / k).stat().st_mtime <= cutoff]
+        return [
+            k
+            for k, _ in self.list(prefix)
+            if (st := _stat(self.root / k)) is not None and st.st_mtime <= cutoff
+        ]
 
     def put(self, local_path: str, key: str) -> None:
         shutil.copyfile(local_path, self.url(key))

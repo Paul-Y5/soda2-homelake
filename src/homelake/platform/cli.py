@@ -30,7 +30,7 @@ import duckdb
 
 from homelake.catalog import Catalog, CommitConflict, LakeMismatch
 from homelake.compaction.compactor import Compactor
-from homelake.compaction.gc import collect
+from homelake.compaction.gc import ORPHAN_MIN_AGE_S, collect
 from homelake.config import settings
 from homelake.connectors import REGISTRY, connector_for
 from homelake.ingestion import rebuild
@@ -378,7 +378,7 @@ def cmd_gc(args) -> int:
             print(f"  {key}")
     print(
         f"{verb} {len(res.tombstoned)} tombstoned and {len(res.orphans)} orphan file(s) "
-        f"(retention {retention} s)"
+        f"(retention {retention} s; orphans older than {max(retention, ORPHAN_MIN_AGE_S)} s)"
     )
     return 0
 
