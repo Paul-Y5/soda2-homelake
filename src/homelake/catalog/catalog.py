@@ -8,6 +8,7 @@ CommitConflict and the caller retries on top of the new snapshot.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -40,10 +41,23 @@ ALL_TABLES = (
 class Catalog:
     def __init__(self, dsn: str):
         self.dsn = dsn
+        self._local = threading.local()  # one connection per thread, reused
+
+    def _conn(self) -> psycopg.Connection:
+        """This thread's connection. Opening one costs ~7-10 ms and a query session
+        makes ~5 catalog calls per dataset, so a new connection per call was most of
+        a query's latency (E1). Autocommit: each _tx is an explicit transaction, and
+        an idle connection holds no locks (TRUNCATE in reset() is not blocked)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None or conn.closed or conn.broken:
+            conn = psycopg.connect(self.dsn, autocommit=True)
+            self._local.conn = conn
+        return conn
 
     @contextmanager
     def _tx(self) -> Iterator[psycopg.Cursor]:
-        with psycopg.connect(self.dsn) as conn, conn.cursor() as cur:
+        conn = self._conn()
+        with conn.transaction(), conn.cursor() as cur:
             yield cur  # commits on clean exit, rolls back on exception
 
     def init_schema(self) -> None:
