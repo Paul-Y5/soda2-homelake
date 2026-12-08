@@ -480,7 +480,7 @@ def _sample(spec: SourceSpec) -> None:
         if not items:
             print(f"warning: nothing matches {spec.uri} yet; the source is added anyway")
             return
-        rel = connector.relation(duckdb.connect(), items[0])
+        rel = connector.relation(connect(), items[0])
         cols = ", ".join(f"{c} {t}" for c, t in zip(rel.columns, rel.types, strict=True))
     except Exception as e:  # any reader error means a bad declaration
         raise ValueError(

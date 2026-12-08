@@ -5,11 +5,13 @@ Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommit
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import shutil
 import stat
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 
@@ -137,20 +139,21 @@ class S3Store:
     def url(self, key: str) -> str:
         return f"s3://{self.bucket}/{key}"
 
-    def list(self, prefix: str) -> list[tuple[str, int]]:
-
+    def _objects(self, prefix: str) -> Iterator[dict]:
+        """Objects under prefix as a folder (see list), as list_objects_v2 returns them."""
         base = prefix.rstrip("/") + "/" if prefix else ""
-        found = []
-        for page in self.s3.get_paginator("list_objects_v2").paginate(
-            Bucket=self.bucket, Prefix=prefix
-        ):
+        pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+        for page in pages:
             for o in page.get("Contents", []):
                 if o["Key"] == prefix or o["Key"].startswith(base):
-                    found.append((o["Key"], o["Size"]))
-        return found
+                    yield o
+
+    def list(self, prefix: str) -> list[tuple[str, int]]:
+        return [(o["Key"], o["Size"]) for o in self._objects(prefix)]
 
     def stale(self, prefix: str, older_than_s: int) -> list[str]:
-        raise NotImplementedError  # TODO: list_objects_v2 LastModified
+        cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=older_than_s)
+        return [o["Key"] for o in self._objects(prefix) if o["LastModified"] <= cutoff]
 
     def put(self, local_path: str, key: str) -> None:
         self.s3.upload_file(local_path, self.bucket, key)

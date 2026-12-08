@@ -1,6 +1,7 @@
 """ObjectStore contract: LocalStore and S3Store (RustFS) must behave the same."""
 
 import dataclasses
+import time
 import uuid
 
 import pytest
@@ -87,6 +88,30 @@ def test_move(store):
     store.move("_staging/silver/d/f.parquet", "silver/d/f.parquet")
     assert store.list("_staging") == []
     assert store.get_bytes("silver/d/f.parquet") == b"data"
+
+
+def test_stale_by_age(store):
+    """GC orphan scan: only files written more than `older_than_s` ago."""
+    store.put_bytes("silver/d/new.parquet", b"x")
+    assert store.stale("silver/d", 3600) == []
+    assert store.stale("silver/d", 0) == ["silver/d/new.parquet"]
+
+
+def test_stale_splits_old_from_new(store):
+    store.put_bytes("_staging/silver/d/old.parquet", b"x")
+    time.sleep(2.1)  # S3 LastModified has one-second resolution
+    store.put_bytes("_staging/silver/d/new.parquet", b"x")
+    assert store.stale("_staging/", 1) == ["_staging/silver/d/old.parquet"]
+
+
+def test_stale_prefix_is_a_folder(store):
+    store.put_bytes("silver/sales/a.parquet", b"x")
+    store.put_bytes("silver/sales_csv/b.parquet", b"x")
+    assert store.stale("silver/sales", 0) == ["silver/sales/a.parquet"]
+
+
+def test_stale_missing_prefix_is_empty(store):
+    assert store.stale("silver/nothing", 0) == []
 
 
 def test_delete_ignores_missing_and_empty(store):

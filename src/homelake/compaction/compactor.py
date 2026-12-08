@@ -19,15 +19,13 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 
-import duckdb
-
 from homelake.catalog import Catalog, CommitConflict
 from homelake.compaction.binpack import first_fit_decreasing
 from homelake.compaction.scorer import PartitionStats, score
 from homelake.config import Settings
 from homelake.ingestion.pipeline import MAX_COMMIT_ATTEMPTS, write_files
 from homelake.models import DataFile
-from homelake.storage import ObjectStore
+from homelake.storage import ObjectStore, connect
 
 MB = 1024 * 1024
 
@@ -166,7 +164,7 @@ class Compactor:
         # schema migration. EXPLORE: lazy vs eager (query latency, storage over time).
         version, schema = self.catalog.current_schema(dataset)
         partition_by = self.catalog.partition_by(dataset)
-        con = duckdb.connect()
+        con = connect()
         inputs = [f for b in bins for f in b]
         outputs: list[DataFile] = []
         try:
