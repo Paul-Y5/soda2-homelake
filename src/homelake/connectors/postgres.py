@@ -21,7 +21,7 @@ class PostgresConnector(Connector):
     def discover(self) -> list[SourceItem]:
         # TODO: fingerprint per table. Options: max(updated_at), xmin, row count, or
         # pg_stat_user_tables.n_tup_ins/upd/del.
-        # INNOVATE(#7): for mode="federate" the monitor only needs schema changes,
+        # For mode="federate" the monitor only needs schema changes,
         # not data changes — the query reads the live table.
         return [SourceItem(key=t, fingerprint="") for t in self.spec.options.get("tables", [])]
 

@@ -13,8 +13,8 @@ from dataclasses import dataclass
 import duckdb
 
 from homelake.catalog import Catalog, CommitConflict
-from homelake.connectors import Connector, SourceItem
-from homelake.models import DataFile, Layer, Schema
+from homelake.connectors import Connector, SourceItem, connector_for
+from homelake.models import DataFile, Layer, Schema, SourceSpec
 from homelake.schema import decide, diff_schemas
 from homelake.schema.policy import Decision
 from homelake.storage import ObjectStore
@@ -52,7 +52,7 @@ def ingest_item(
        snapshot. An append removes nothing, so it cannot really conflict; the file's
        schema_version stays valid because versions are only ever added.
 
-    INNOVATE(#3): ingestion is what *creates* small files. EXPLORE: a write-side
+    Ingestion is what *creates* small files. EXPLORE: a write-side
     buffer (micro-batch until N MB or T seconds) and compare "prevent" vs "cure"
     (compaction) in experiment E3.
     """
@@ -60,7 +60,7 @@ def ingest_item(
     rel = connector.relation(con, item)
     incoming: Schema = list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
 
-    _bronze_copy(store, dataset, item)
+    bronze = _bronze_copy(store, connector, dataset, item)
 
     version, current = catalog.current_schema(dataset)
     plan = decide(current, diff_schemas(current, incoming), incoming)
@@ -75,19 +75,33 @@ def ingest_item(
 
     files = _write_files(con, store, dataset, rel, dict(plan.merged), partition_by or [], version)
     try:
-        snapshot_id = _commit_append(catalog, dataset, files)
+        # Provenance: `homelake rebuild` replays the bronze copy with this connector.
+        spec = connector.spec
+        source = {"source": spec.name, "kind": spec.kind, "options": spec.options}
+        snapshot_id = _commit_append(catalog, dataset, files, {**source, "bronze": bronze})
     except BaseException:
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
     return IngestResult(item.key, decision, snapshot_id, sum(f.row_count for f in files))
 
 
-def _bronze_copy(store: ObjectStore, dataset: str, item: SourceItem) -> None:
-    # Only file sources have raw bytes to keep. EXPLORE: snapshot DB tables / API
-    # pages to bronze too, so they can be replayed.
+def _bronze_copy(
+    store: ObjectStore, connector: Connector, dataset: str, item: SourceItem
+) -> str | None:
+    """Keep what arrived, as-is: files are copied from disk, other items (API
+    responses) come from connector.raw(). Returns the bronze key (None: nothing kept).
+    EXPLORE: snapshot DB tables to bronze too (e.g. COPY TO Parquet), so they can be
+    replayed."""
+    prefix = f"{Layer.BRONZE.value}/{dataset}/{uuid.uuid4().hex}-"
     if os.path.isfile(item.key):
-        name = os.path.basename(item.key)
-        store.put(item.key, f"{Layer.BRONZE.value}/{dataset}/{uuid.uuid4().hex}-{name}")
+        key = prefix + os.path.basename(item.key)
+        store.put(item.key, key)
+        return key
+    if (raw := connector.raw(item)) is not None:
+        name, data = raw
+        store.put_bytes(prefix + name, data)
+        return prefix + name
+    return None
 
 
 def _write_files(
@@ -133,14 +147,82 @@ def _write_files(
     return files
 
 
-def _commit_append(catalog: Catalog, dataset: str, files: list[DataFile]) -> int:
+def _commit_append(catalog: Catalog, dataset: str, files: list[DataFile], summary: dict) -> int:
     for _ in range(MAX_COMMIT_ATTEMPTS):
         base = catalog.current_snapshot_id(dataset)
         try:
-            return catalog.commit(dataset, base, "append", add=files, remove=[])
+            return catalog.commit(dataset, base, "append", add=files, remove=[], summary=summary)
         except CommitConflict:
             continue
     raise CommitConflict(f"{dataset}: gave up after {MAX_COMMIT_ATTEMPTS} attempts")
+
+
+@dataclass
+class RebuildResult:
+    snapshot_id: int
+    items: int  # bronze copies replayed
+    files: int
+    rows: int
+    rows_before: int
+
+
+def rebuild(
+    con: duckdb.DuckDBPyConnection, catalog: Catalog, store: ObjectStore, dataset: str
+) -> RebuildResult:
+    """Regenerate a dataset's silver files from its bronze copies.
+
+    Bronze keeps every item in its original format; silver is derived from it (typed,
+    columnar, ready to query). This replays every committed append, oldest first,
+    with the connector that read it, and commits the result as ONE 'rebuild' snapshot
+    that replaces all live files. Readers pinned to an older snapshot are unaffected;
+    history and schema versions are kept. Quarantined items were never appended, so
+    they stay out. Works even when the silver files are gone (lake partly lost).
+    """
+    base = catalog.current_snapshot_id(dataset)
+    log = catalog.ingest_log(dataset)
+    if not log:
+        raise ValueError(f"{dataset}: nothing ingested, nothing to rebuild")
+    no_bronze = [snap for snap, s in log if not s.get("bronze")]
+    if no_bronze:
+        raise ValueError(
+            f"{dataset}: snapshots {no_bronze} have no bronze copy (database source, or "
+            "ingested before bronze keys were recorded), so silver cannot be rebuilt"
+        )
+    present = {key for key, _ in store.list(f"{Layer.BRONZE.value}/{dataset}")}
+    lost = [s["bronze"] for _, s in log if s["bronze"] not in present]
+    if lost:
+        raise FileNotFoundError(
+            f"{dataset}: {len(lost)} bronze copies are missing from {store.location}, "
+            f"e.g. {lost[0]}"
+        )
+
+    version, schema = catalog.current_schema(dataset)
+    partition_by = catalog.partition_by(dataset)
+    old = catalog.snapshot(dataset, base).files
+    files: list[DataFile] = []
+    try:
+        for _, s in log:
+            spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
+            rel = connector_for(spec).replay(con, store, s["bronze"])
+            files += _write_files(con, store, dataset, rel, dict(schema), partition_by, version)
+        snapshot_id = catalog.commit(
+            dataset,
+            base,
+            "rebuild",
+            add=files,
+            remove=[f.path for f in old],
+            summary={"replayed": len(log)},
+        )
+    except BaseException:
+        store.delete([f.path for f in files])
+        raise
+    return RebuildResult(
+        snapshot_id,
+        len(log),
+        len(files),
+        sum(f.row_count for f in files),
+        sum(f.row_count for f in old),
+    )
 
 
 def partition_value(row_partition_cols: dict) -> str:

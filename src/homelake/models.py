@@ -69,3 +69,9 @@ class SourceSpec:
     uri: str  # path/glob, s3://..., DSN, URL
     options: dict = field(default_factory=dict)
     mode: str = "ingest"  # "ingest" (materialize to Parquet) | "federate" (query in place)
+    # Dataset the source feeds (default: its own name). Several sources can share one,
+    # e.g. CSV + JSON files of the same entity; schema evolution reconciles them.
+    dataset: str = ""
+
+    def __post_init__(self) -> None:
+        self.dataset = self.dataset or self.name

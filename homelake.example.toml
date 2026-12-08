@@ -1,7 +1,10 @@
 # Source declarations. Copy to homelake.toml.
 # mode = "ingest"   -> materialized into Parquet (schema evolution + compaction apply)
 # mode = "federate" -> queried in place (always fresh, no copy)
-# INNOVATE(#7): the same source can be declared both ways to compare latency/freshness.
+# The same source can be declared both ways to compare latency/freshness.
+# dataset = "x"    -> dataset the source feeds (default: the source name). Several sources
+#                     can share one, e.g. CSV + JSON files of the same entity.
+# options          -> passed to the reader (e.g. delim); partition_by = ["col"] partitions ingest.
 
 [sources.sales_csv]
 kind = "csv"
@@ -12,6 +15,13 @@ mode = "ingest"
 kind = "json"
 uri = "data/raw/events/**/*.json"
 mode = "ingest"
+dataset = "events"
+
+[sources.events_csv]
+kind = "csv"
+uri = "data/raw/events/**/*.csv"
+mode = "ingest"
+dataset = "events"
 
 [sources.products_parquet]
 kind = "parquet"
@@ -23,3 +33,26 @@ kind = "postgres"
 uri = "postgresql://homelake:homelake@localhost:5432/homelake"
 mode = "federate"
 options = { tables = ["public.customers"] }
+
+# ---- Home context APIs (free, no key). Location: Aveiro. All times in UTC. ----
+# Outdoor weather around the home (Open-Meteo).
+[sources.weather]
+kind = "api"
+uri = "https://api.open-meteo.com/v1/forecast?latitude=40.64&longitude=-8.65&hourly=temperature_2m,relative_humidity_2m,precipitation,cloud_cover&past_days=1&forecast_days=1&timezone=UTC"
+mode = "ingest"
+options = { records_path = "hourly", time_column = "time" }
+
+# Outdoor air quality, e.g. to decide when to ventilate (Open-Meteo Air Quality).
+[sources.air_quality]
+kind = "api"
+uri = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=40.64&longitude=-8.65&hourly=pm10,pm2_5,european_aqi&past_days=1&forecast_days=1&timezone=UTC"
+mode = "ingest"
+options = { records_path = "hourly", time_column = "time" }
+
+# Day-ahead electricity price for Portugal, EUR/MWh every 15 min (Energy-Charts,
+# Fraunhofer ISE). Licence: private and internal use only.
+[sources.energy_price]
+kind = "api"
+uri = "https://api.energy-charts.info/price?bzn=PT"
+mode = "federate"
+options = { time_column = "unix_seconds" }

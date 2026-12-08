@@ -1,3 +1,3 @@
-from homelake.ingestion.pipeline import IngestResult, ingest_item
+from homelake.ingestion.pipeline import IngestResult, RebuildResult, ingest_item, rebuild
 
-__all__ = ["IngestResult", "ingest_item"]
+__all__ = ["IngestResult", "RebuildResult", "ingest_item", "rebuild"]

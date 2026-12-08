@@ -10,7 +10,6 @@ Layout (see docs/architecture.md):
     platform/     CLI + Studio UI (demo platform)    -> "develop a platform"
 
 Comment tags used across the code:
-    INNOVATE(#n)  our research contribution; #n = idea number in docs/state-of-art.md
     EXPLORE       open question / alternative worth testing
     TODO          plain implementation work
 """

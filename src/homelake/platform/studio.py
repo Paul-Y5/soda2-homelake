@@ -25,13 +25,13 @@ with tab_sql:
     query = st.text_area("SQL", "SELECT * FROM hl.snapshots ORDER BY created_at DESC LIMIT 20")
     if st.button("Run"):
         # TODO: QueryService(...).sql(query) -> st.dataframe(table.to_pandas())
-        # INNOVATE: show the plan provenance — which sources/files/snapshot each
+        # Show the plan provenance — which sources/files/snapshot each
         # dataset in the query was read from (lineage per query, Req. "integration").
         st.info("Not wired yet.")
 
 with tab_src:
     st.caption("TODO: list hl.sources + hl.quarantine")
-    # INNOVATE(#4): when a rename is detected with low confidence, ask here
+    # When a rename is detected with low confidence, ask here
     # ("is `cust_id` the same as `customer_id`?") and store the mapping.
 
 with tab_schema:

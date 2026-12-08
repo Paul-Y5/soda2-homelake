@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import duckdb
 
 from homelake.models import Schema, SourceSpec
+from homelake.storage import ObjectStore
 
 
 @dataclass
@@ -31,6 +32,22 @@ class Connector(ABC):
     @abstractmethod
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
         """A DuckDB relation over one item. Used both for ingestion and for federation."""
+
+    def raw(self, item: SourceItem) -> tuple[str, bytes] | None:
+        """(file name, bytes) of what the source returned, for the bronze copy.
+
+        Only needed for non-file items (API responses...): file items are copied
+        straight from disk. Must return the same bytes relation() read, so bronze and
+        silver always agree. None = nothing to keep (e.g. a database table).
+        """
+        return None
+
+    def replay(
+        self, con: duckdb.DuckDBPyConnection, store: ObjectStore, key: str
+    ) -> duckdb.DuckDBPyRelation:
+        """A relation over a bronze copy this connector made, read exactly as
+        relation() read the original (`homelake rebuild`)."""
+        raise NotImplementedError(f"{self.kind}: no bronze copy to replay")
 
     def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:
         rel = self.relation(con, item)

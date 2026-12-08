@@ -11,11 +11,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from homelake.models import DataFile, Schema, SchemaChange, Snapshot
+from homelake.models import DataFile, Schema, SchemaChange, Snapshot, SourceSpec
 
 
 def _change_json(c: SchemaChange) -> dict:
@@ -24,6 +25,16 @@ def _change_json(c: SchemaChange) -> dict:
 
 class CommitConflict(Exception):
     """Base snapshot is no longer current (another writer won)."""
+
+
+class LakeMismatch(Exception):
+    """The catalog and the lake storage do not belong together."""
+
+
+ALL_TABLES = (
+    "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
+    "hl.read_leases, hl.quarantine, hl.partition_stats"
+)
 
 
 class Catalog:
@@ -35,7 +46,70 @@ class Catalog:
         with psycopg.connect(self.dsn) as conn, conn.cursor() as cur:
             yield cur  # commits on clean exit, rolls back on exception
 
+    def init_schema(self) -> None:
+        """Create the catalog tables (idempotent: schema.sql uses IF NOT EXISTS)."""
+        sql = (Path(__file__).with_name("schema.sql")).read_text()
+        with self._tx() as cur:
+            cur.execute(sql)  # no params -> psycopg allows several statements
+
+    def bind_lake(self, location: str) -> None:
+        """Tie the catalog to the lake location on first use; refuse any other later."""
+        try:
+            with self._tx() as cur:
+                cur.execute(
+                    "INSERT INTO hl.lake (location) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (location,),
+                )
+                cur.execute("SELECT location FROM hl.lake")
+                (bound,) = cur.fetchone()
+        except psycopg.errors.UndefinedTable as e:
+            raise LakeMismatch("catalog tables missing or outdated: run `homelake init`") from e
+        if bound != location:
+            raise LakeMismatch(
+                f"this catalog belongs to the lake at {bound}, not {location}. "
+                "Run from the same folder / LOCAL_ROOT, or `homelake reset --yes` to start over."
+            )
+
+    def reset(self) -> None:
+        """Empty every catalog table (datasets, history, sources, lake binding)."""
+        with self._tx() as cur:
+            cur.execute(f"TRUNCATE {ALL_TABLES} RESTART IDENTITY CASCADE")
+
+    # ---- sources (monitor watermark) --------------------------------------------
+
+    def seen_items(self, source: str) -> dict[str, str]:
+        """{item key: fingerprint} already ingested from `source`."""
+        with self._tx() as cur:
+            cur.execute("SELECT last_seen FROM hl.sources WHERE name = %s", (source,))
+            row = cur.fetchone()
+            return (row[0] or {}) if row else {}
+
+    def mark_seen(self, spec: SourceSpec, key: str, fingerprint: str) -> None:
+        with self._tx() as cur:
+            cur.execute(
+                "INSERT INTO hl.sources (name, kind, uri, options, mode, last_seen) "
+                "VALUES (%s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET "
+                "kind = EXCLUDED.kind, uri = EXCLUDED.uri, options = EXCLUDED.options, "
+                "mode = EXCLUDED.mode, "
+                "last_seen = COALESCE(hl.sources.last_seen, '{}'::jsonb) || EXCLUDED.last_seen",
+                (
+                    spec.name,
+                    spec.kind,
+                    spec.uri,
+                    Jsonb(spec.options),
+                    spec.mode,
+                    Jsonb({key: fingerprint}),
+                ),
+            )
+
     # ---- datasets & schema ---------------------------------------------------
+
+    def datasets(self) -> list[str]:
+        """Datasets that have at least one committed snapshot."""
+        with self._tx() as cur:
+            cur.execute("SELECT name FROM hl.datasets WHERE current_snapshot > 0 ORDER BY name")
+            return [r[0] for r in cur.fetchall()]
 
     def ensure_dataset(self, name: str, partition_by: list[str] | None = None) -> int:
         with self._tx() as cur:
@@ -61,6 +135,19 @@ class Catalog:
             if row is None or row[0] is None:
                 return 0, []
             return row[0], [tuple(c) for c in row[1]]
+
+    def schema_version(self, dataset: str, version: int) -> Schema:
+        """Columns of one schema version (time travel reads an old one)."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT v.columns FROM hl.schema_versions v "
+                "JOIN hl.datasets d USING (dataset_id) WHERE d.name = %s AND v.version = %s",
+                (dataset, version),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(f"{dataset}: schema version {version}")
+            return [tuple(c) for c in row[0]]
 
     def add_schema_version(self, dataset: str, schema: Schema, changes: list[SchemaChange]) -> int:
         with self._tx() as cur:
@@ -120,7 +207,7 @@ class Catalog:
     def snapshot(self, dataset: str, snapshot_id: int | None = None) -> Snapshot:
         """Files visible at `snapshot_id` (default: current).
 
-        INNOVATE: passing an older id gives time travel for free
+        Passing an older id gives time travel for free
         (`SELECT ... AS OF <snapshot>` in the platform).
         """
         with self._tx() as cur:
@@ -165,6 +252,7 @@ class Catalog:
         operation: str,
         add: list[DataFile],
         remove: list[str],
+        summary: dict | None = None,
     ) -> int:
         """Atomically: new snapshot = files(base) - remove + add.
 
@@ -175,7 +263,7 @@ class Catalog:
             INSERT hl.snapshots, INSERT hl.data_files (add),
             UPDATE hl.data_files SET removed_snapshot = base + 1 WHERE path IN remove
 
-        INNOVATE(#1): compaction commits must not conflict with appends that
+        Compaction commits must not conflict with appends that
         touched *other* partitions. EXPLORE: rebase instead of fail — if the
         concurrent commit only added files and none of `remove` was removed,
         re-apply on top of the new snapshot (Iceberg-style conflict resolution).
@@ -203,7 +291,7 @@ class Catalog:
             if row is None:
                 raise CommitConflict(dataset)
 
-            summary = {"added": len(add), "removed": len(remove)}
+            summary = {"added": len(add), "removed": len(remove), **(summary or {})}
             cur.execute(
                 "INSERT INTO hl.snapshots (dataset_id, snapshot_id, parent_id, operation, summary) "
                 "VALUES (%s, %s, %s, %s, %s)",
@@ -245,6 +333,26 @@ class Catalog:
                     raise CommitConflict(f"{dataset}: some files in remove are no longer live")
 
         return new
+
+    def ingest_log(self, dataset: str) -> list[tuple[int, dict]]:
+        """(snapshot_id, summary) of every append, oldest first: what was ingested,
+        from which source and where its bronze copy is. `homelake rebuild` replays it."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT s.snapshot_id, s.summary FROM hl.snapshots s "
+                "JOIN hl.datasets d USING (dataset_id) "
+                "WHERE d.name = %s AND s.operation = 'append' ORDER BY s.snapshot_id",
+                (dataset,),
+            )
+            return cur.fetchall()
+
+    def partition_by(self, dataset: str) -> list[str]:
+        with self._tx() as cur:
+            cur.execute("SELECT partition_by FROM hl.datasets WHERE name = %s", (dataset,))
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            return list(row[0])
 
     # ---- read leases (snapshot isolation for readers) -------------------------
 
@@ -298,7 +406,7 @@ class Catalog:
     # ---- workload stats ---------------------------------------------------------
 
     def record_read(self, dataset: str, partitions: list[str]) -> None:
-        """INNOVATE(#2): feed partition_stats so compaction knows what is hot."""
+        """Feed partition_stats so compaction knows what is hot."""
         with self._tx() as cur:
             cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
             row = cur.fetchone()

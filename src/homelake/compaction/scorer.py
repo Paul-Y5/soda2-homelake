@@ -18,7 +18,7 @@ class PartitionStats:
 def score(p: PartitionStats, min_small_files: int = 5) -> float:
     """Baseline: number of small files (naive policy, the control in E3).
 
-    INNOVATE(#2) workload-aware policy, to compare against baseline:
+    Workload-aware policy, to compare against baseline:
         score = small_files * (1 + log1p(reads_recent))
     i.e. compact hot partitions first. EXPLORE extra terms:
       - estimated benefit: files saved ~ total_files - ceil(total_bytes / target)

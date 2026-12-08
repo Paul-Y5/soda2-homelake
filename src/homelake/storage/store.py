@@ -21,6 +21,8 @@ def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = F
 
 
 class ObjectStore(Protocol):
+    location: str  # where the lake lives: absolute path or s3://bucket
+
     def url(self, key: str) -> str:
         """URL DuckDB can read (local path or s3://bucket/key)."""
 
@@ -29,6 +31,12 @@ class ObjectStore(Protocol):
 
     def put(self, local_path: str, key: str) -> None:
         """Upload a local file as `key` (bronze copies of raw sources)."""
+
+    def put_bytes(self, key: str, data: bytes) -> None:
+        """Write `data` as `key` (bronze copies of API responses)."""
+
+    def get_bytes(self, key: str) -> bytes:
+        """Contents of `key` (replaying bronze copies)."""
 
     def move(self, src: str, dst: str) -> None: ...
 
@@ -41,6 +49,7 @@ class LocalStore:
     def __init__(self, root: str):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        self.location = str(self.root.resolve())
 
     def url(self, key: str) -> str:
         p = self.root / key
@@ -62,6 +71,12 @@ class LocalStore:
     def put(self, local_path: str, key: str) -> None:
         shutil.copyfile(local_path, self.url(key))
 
+    def put_bytes(self, key: str, data: bytes) -> None:
+        Path(self.url(key)).write_bytes(data)
+
+    def get_bytes(self, key: str) -> bytes:
+        return (self.root / key).read_bytes()
+
     def move(self, src: str, dst: str) -> None:
         (self.root / src).rename(self.url(dst))
 
@@ -77,6 +92,7 @@ class S3Store:
         import boto3
 
         self.bucket = s.s3_bucket
+        self.location = f"s3://{s.s3_bucket}"
         self.s3 = boto3.client(
             "s3",
             endpoint_url=f"http://{s.s3_endpoint}",
@@ -92,6 +108,12 @@ class S3Store:
 
     def put(self, local_path: str, key: str) -> None:
         self.s3.upload_file(local_path, self.bucket, key)
+
+    def put_bytes(self, key: str, data: bytes) -> None:
+        self.s3.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def get_bytes(self, key: str) -> bytes:
+        return self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
     def move(self, src: str, dst: str) -> None:
         # S3 has no rename: copy + delete. Not atomic — that is fine, because

@@ -28,7 +28,7 @@ class Compactor:
 
     def run_once(self) -> dict:
         """One cycle. Returns a summary for logs / Studio dashboard."""
-        # INNOVATE(#5): step 4 casts old files to the latest schema version ->
+        # Step 4 casts old files to the latest schema version ->
         # compaction doubles as eager schema migration. EXPLORE: lazy vs eager
         # (query latency and storage over time).
         raise NotImplementedError  # TODO
