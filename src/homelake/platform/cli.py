@@ -5,7 +5,7 @@ can be driven step by step from a terminal during the presentation.
     homelake sources              list declared sources (homelake.toml)
     homelake ingest [SOURCE]      run one ingestion pass (new/changed items only)
     homelake monitor              poll sources forever
-    homelake compact [--loop]     run the compaction middleware
+    homelake compact [DATASET]    merge small files (--loop to keep running)
     homelake gc [--dry-run]       delete files no snapshot or reader needs anymore
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
@@ -24,6 +24,7 @@ import sys
 import duckdb
 
 from homelake.catalog import Catalog, CommitConflict, LakeMismatch
+from homelake.compaction.compactor import Compactor
 from homelake.compaction.gc import collect
 from homelake.config import settings
 from homelake.connectors import connector_for
@@ -46,7 +47,30 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("sources")
     sub.add_parser("ingest").add_argument("source", nargs="?")
     sub.add_parser("monitor")
-    sub.add_parser("compact").add_argument("--loop", action="store_true")
+    c = sub.add_parser("compact")
+    c.add_argument("dataset", nargs="?")
+    c.add_argument("--loop", action="store_true", help="keep compacting every --interval s")
+    c.add_argument("--interval", type=float, default=10.0, metavar="SECONDS")
+    c.add_argument(
+        "--min-files",
+        type=int,
+        default=5,
+        metavar="N",
+        help="compact a partition once it has N small files (default 5)",
+    )
+    c.add_argument(
+        "--policy",
+        choices=["workload", "baseline"],
+        default="workload",
+        help="workload: small files weighted by recent reads; baseline: small files only",
+    )
+    c.add_argument(
+        "--max-mb",
+        type=int,
+        default=None,
+        metavar="MB",
+        help="rewrite at most MB of input per cycle, hottest first (default COMPACT_MAX_MB, 0 = no limit)",
+    )
     gc = sub.add_parser("gc")
     gc.add_argument(
         "--retention",
@@ -219,6 +243,42 @@ def cmd_rebuild(args) -> int:
     return 0
 
 
+def cmd_compact(args) -> int:
+    catalog, store = _open()
+    if args.min_files < 2:
+        raise ValueError("--min-files must be >= 2")
+    if args.max_mb is not None and args.max_mb < 0:
+        raise ValueError("--max-mb must be >= 0")
+    names = [args.dataset] if args.dataset else None
+    if args.dataset:
+        catalog.current_snapshot_id(args.dataset)  # KeyError if unknown
+    compactor = Compactor(catalog, store, settings, args.min_files, args.policy, args.max_mb)
+    cycles = (
+        compactor.run_forever(args.interval, names) if args.loop else [compactor.run_once(names)]
+    )
+    failed = False
+    try:
+        for results in cycles:
+            for r in results:
+                later = f", {r.deferred} bin(s) left for the next cycle" if r.deferred else ""
+                if r.error:
+                    failed = True
+                    print(f"{r.dataset}: {r.error}", file=sys.stderr)
+                elif r.snapshot_id is not None:
+                    print(
+                        f"{r.dataset}: {r.inputs} file(s) in {r.partitions} partition(s) -> "
+                        f"{r.outputs} file(s), {_kb(r.bytes_before)} -> {_kb(r.bytes_after)}, "
+                        f"snapshot {r.snapshot_id}{later}"
+                    )
+                elif r.deferred:
+                    print(f"{r.dataset}: over the --max-mb budget{later}")
+                elif not args.loop:
+                    print(f"{r.dataset}: nothing to compact")
+    except KeyboardInterrupt:
+        print()
+    return 1 if failed and not args.loop else 0
+
+
 def cmd_gc(args) -> int:
     catalog, store = _open()
     retention = settings.gc_retention_seconds if args.retention is None else args.retention
@@ -252,6 +312,7 @@ COMMANDS = {
     "shell": cmd_shell,
     "history": cmd_history,
     "rebuild": cmd_rebuild,
+    "compact": cmd_compact,
     "gc": cmd_gc,
     "studio": cmd_studio,
     "reset": cmd_reset,
@@ -313,6 +374,10 @@ def _run(con: duckdb.DuckDBPyConnection, query: str) -> None:
         print("ok")
         return
     rel.show(max_rows=MAX_ROWS)
+
+
+def _kb(n: int) -> str:
+    return f"{n / 1024:.1f} KB"
 
 
 def _lit(s: str) -> str:

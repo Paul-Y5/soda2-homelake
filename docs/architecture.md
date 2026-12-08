@@ -26,7 +26,7 @@ Source: [`architecture.drawio`](architecture.drawio). The diagram shows the full
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
 | **Monitor** *(future work)* | Polls sources for new or changed files and schemas, then triggers ingestion. In the core scope ingestion is triggered manually with `homelake ingest`. |
 | **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. |
-| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × reads → bin-pack small files → rewrite to staging → commit a new snapshot → garbage-collect later. |
+| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`, fed by every query) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite to staging → commit a new snapshot → garbage-collect later. |
 
 ## Schema evolution
 

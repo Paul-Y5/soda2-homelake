@@ -112,13 +112,20 @@ Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw
 | `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
 | `homelake history DATASET` | Schema versions and snapshots of a dataset |
 | `homelake rebuild DATASET` | Regenerate a dataset's silver files from its bronze copies |
+| `homelake compact [DATASET] [--min-files N] [--max-mb MB] [--policy workload\|baseline] [--loop]` | Merge small files into larger Parquet files, one new snapshot per dataset |
 | `homelake gc [--retention SECONDS] [--dry-run]` | Delete silver files no snapshot or running query needs anymore |
 | `homelake init` | Create or update the catalog tables and bind the catalog to the lake |
 | `homelake reset --yes` | Empty the catalog and delete the lake (start over) |
 
 `gc` deletes files replaced by a commit (e.g. by `rebuild`) once they are older than the retention (`GC_RETENTION_SECONDS`, default 600) and no running query reads them, plus files no commit references (crashed ingestions). Time travel to snapshots whose files were collected stops working; bronze is never deleted.
 
-`monitor` and `compact` are not implemented yet.
+`compact` merges a partition's small files (below `SMALL_FILE_MB`) into files of up to `TARGET_FILE_MB` once it has `--min-files` of them (default 5), casting old files to the latest schema. Queries already running keep reading their snapshot; the merged files stay on disk until `gc` removes them.
+
+- **What first:** every `homelake sql` query records which partitions it read (`hl.partition_stats`, halved every `READS_HALF_LIFE_SECONDS`, default 1 h). The default `workload` policy scores a partition as small files × (1 + log(1 + recent reads)), so the partitions queries actually use are compacted first; `--policy baseline` counts small files only.
+- **How much:** `--max-mb` (or `COMPACT_MAX_MB`) caps the input rewritten per cycle; the highest-scoring work of all datasets goes first and the rest waits for the next cycle. Default 0 = no limit.
+- `--loop` repeats every `--interval` seconds (Ctrl-C to stop): the background middleware, with the throttle keeping each cycle short.
+
+`monitor` is not implemented yet.
 
 ### 1. Ingest live data (no local files needed)
 
@@ -156,6 +163,9 @@ uv run homelake history sales_csv
 
 rm -r data/lake/silver/sales_csv                 # lose the Parquet files...
 uv run homelake rebuild sales_csv                # ...and rebuild them from bronze
+
+uv run homelake compact sales_csv --min-files 2  # merge the 2 small files into 1
+uv run homelake gc --retention 0                 # delete the replaced files now
 ```
 
 ### 3. Query the catalog

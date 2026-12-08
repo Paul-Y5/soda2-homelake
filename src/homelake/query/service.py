@@ -15,6 +15,7 @@ from contextlib import contextmanager
 import duckdb
 
 from homelake.catalog import Catalog
+from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
 from homelake.models import Snapshot, SourceSpec
 from homelake.storage import ObjectStore
@@ -105,6 +106,12 @@ class QueryService:
                 urls = [self.store.url(f.path) for f in snap.files]
                 try:
                     con.execute(snapshot_view_sql(ds, snap, urls, cols))
+                    if only is not None and ds not in as_of:
+                        # A query (not the shell) reads the current files: tell the
+                        # compactor. The view lists files explicitly, so DuckDB opens
+                        # every partition of the dataset; all of them count as read.
+                        parts = sorted({f.partition for f in snap.files})
+                        self.catalog.record_read(ds, parts, settings.reads_half_life_seconds)
                 except duckdb.IOException as e:  # committed files gone (lake wiped/moved)
                     hint = (
                         f"`homelake rebuild {ds}` restores it"
