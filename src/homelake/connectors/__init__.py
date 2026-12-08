@@ -2,14 +2,18 @@
 
 from homelake.connectors.adapters import (
     ApiConnector,
+)
+from homelake.connectors.base import Connector, SourceItem
+from homelake.connectors.files import (
     AvroConnector,
+    CsvConnector,
     ExcelConnector,
+    JsonConnector,
     OrcConnector,
+    ParquetConnector,
     PdfConnector,
     XmlConnector,
 )
-from homelake.connectors.base import Connector, SourceItem
-from homelake.connectors.files import CsvConnector, JsonConnector, ParquetConnector
 from homelake.connectors.postgres import PostgresConnector
 from homelake.models import SourceSpec
 

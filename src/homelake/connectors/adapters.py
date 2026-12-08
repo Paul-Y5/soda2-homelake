@@ -17,17 +17,6 @@ import pyarrow as pa
 from homelake.connectors.base import Connector, SourceItem
 
 
-class ExcelConnector(Connector):
-    kind = "excel"
-
-    def discover(self) -> list[SourceItem]:
-        raise NotImplementedError  # TODO: same glob logic as files.py
-
-    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        # DuckDB `excel` extension: read_xlsx(path, sheet=...). One dataset per sheet?
-        raise NotImplementedError  # TODO
-
-
 class ApiConnector(Connector):
     """REST/JSON API: one GET of spec.uri is one item.
 
@@ -112,49 +101,3 @@ def records_table(body, records_path: str = "") -> pa.Table:
             n = max(len(v) for v in arrays.values())
             return pa.Table.from_pydict({k: v for k, v in arrays.items() if len(v) == n})
     raise ValueError(f"no records at '{records_path or '<body>'}'")
-
-
-class XmlConnector(Connector):
-    kind = "xml"
-
-    def discover(self) -> list[SourceItem]:
-        raise NotImplementedError  # TODO
-
-    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        # xml.etree iterparse over a repeated element (spec.options["record_tag"]).
-        raise NotImplementedError  # TODO
-
-
-class PdfConnector(Connector):
-    """PDF -> rows. Two possible meanings, pick one and say so in the report:
-    (a) tables inside the PDF (pdfplumber.extract_tables), or
-    (b) one row per page: (file, page, text) — enables SQL full-text-ish queries.
-    """
-
-    kind = "pdf"
-
-    def discover(self) -> list[SourceItem]:
-        raise NotImplementedError  # TODO
-
-    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        raise NotImplementedError  # TODO
-
-
-class AvroConnector(Connector):
-    kind = "avro"  # DuckDB `avro` extension: read_avro(...)
-
-    def discover(self) -> list[SourceItem]:
-        raise NotImplementedError  # TODO
-
-    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        raise NotImplementedError  # TODO
-
-
-class OrcConnector(Connector):
-    kind = "orc"  # pyarrow.orc.read_table(...) -> con.from_arrow(...)
-
-    def discover(self) -> list[SourceItem]:
-        raise NotImplementedError  # TODO
-
-    def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        raise NotImplementedError  # TODO

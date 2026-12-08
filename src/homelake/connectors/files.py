@@ -1,17 +1,23 @@
-"""File connectors that DuckDB reads natively: CSV, JSON, Parquet (local or s3://)."""
+"""File connectors: DuckDB readers (CSV, JSON, Parquet, Avro, Excel) and Python readers (ORC, XML, PDF)"""
 
 from __future__ import annotations
 
 import glob
+import io
 import os
+import xml.etree.ElementTree as ET
 
 import duckdb
+import pdfplumber
+import pyarrow as pa
+import pyarrow.orc
 
 from homelake.connectors.base import Connector, SourceItem
 
 
 class _GlobFileConnector(Connector):
     reader: str = ""
+    extension: str = ""
 
     def discover(self) -> list[SourceItem]:
         # TODO: s3:// URIs -> use duckdb `glob()` table function or the ObjectStore.
@@ -22,11 +28,28 @@ class _GlobFileConnector(Connector):
         return items
 
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
+        if self.extension:
+            con.execute(f"INSTALL {self.extension}; LOAD {self.extension}")
+
         opts = "".join(f", {k} = {v!r}" for k, v in self.spec.options.items())
         return con.sql(f"SELECT * FROM {self.reader}('{item.key}'{opts})")
 
     def replay(self, con: duckdb.DuckDBPyConnection, store, key: str) -> duckdb.DuckDBPyRelation:
         return self.relation(con, SourceItem(key=store.url(key), fingerprint=""))
+
+
+class _PyFileConnector(_GlobFileConnector):
+    """Files read in Python (not by DuckDB). src: local path or file-like."""
+
+    def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
+        raise NotImplementedError
+
+    def relation(self, con, item):
+        return self._read(con, item.key, os.path.basename(item.key))
+
+    def replay(self, con, store, key):
+        name = os.path.basename(key).split("-", 1)[-1]  # drop the bronze uuid prefix
+        return self._read(con, io.BytesIO(store.get_bytes(key)), name)
 
 
 class CsvConnector(_GlobFileConnector):
@@ -44,3 +67,59 @@ class JsonConnector(_GlobFileConnector):
 class ParquetConnector(_GlobFileConnector):
     kind = "parquet"
     reader = "read_parquet"
+
+
+class AvroConnector(_GlobFileConnector):
+    kind, reader, extension = "avro", "read_avro", "avro"
+
+
+class ExcelConnector(_GlobFileConnector):
+    kind, reader, extension = "excel", "read_xlsx", "excel"  # options: sheet, header
+
+
+class OrcConnector(_PyFileConnector):
+    kind = "orc"  # pyarrow.orc.read_table(...) -> con.from_arrow(...)
+
+    def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
+        tabela = pyarrow.orc.read_table(src)
+        return con.from_arrow(tabela)
+
+
+class XmlConnector(_PyFileConnector):
+    kind = "xml"
+
+    def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
+        # xml.etree iterparse over a repeated element (spec.options["record_tag"]).
+
+        tag = self.spec.options["record_tag"]
+        rows = []
+        for _, elem in ET.iterparse(src):
+            if elem.tag == tag:
+                row = dict(elem.attrib)  # atributos: {"id": "1"}
+                for child in elem:  # filhos: <name>, <price>
+                    row[child.tag] = child.text
+                rows.append(row)
+                elem.clear()  # liberta memória
+        return con.from_arrow(pa.Table.from_pylist(rows))
+
+
+class PdfConnector(_PyFileConnector):
+    """PDF -> rows. Two possible meanings, pick one and say so in the report:
+    (a) tables inside the PDF (pdfplumber.extract_tables), or
+    (b) one row per page: (file, page, text) — enables SQL full-text-ish queries.
+    """
+
+    kind = "pdf"
+
+    def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
+        rows = []
+        with pdfplumber.open(src) as pdf:
+            for i, page in enumerate(pdf.pages, start=1):
+                rows.append(
+                    {
+                        "file": name,
+                        "page": i,
+                        "text": page.extract_text() or "",
+                    }
+                )
+        return con.from_arrow(pa.Table.from_pylist(rows))
