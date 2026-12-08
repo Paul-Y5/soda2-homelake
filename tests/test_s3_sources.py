@@ -97,7 +97,6 @@ def test_python_connector_reads_s3_items(bucket):
 
 
 @pytest.mark.integration
-@pytest.mark.xfail(reason="step 4: bronze copy of s3:// items", strict=True)
 def test_ingest_keeps_a_bronze_copy_of_s3_items(bucket, catalog, tmp_path):
     bucket("sales/a.csv", b"id,amount\n1,1.5\n")
     conn = connector_for(SourceSpec(name="s", kind="csv", uri=f"s3://{bucket.name}/sales/*.csv"))

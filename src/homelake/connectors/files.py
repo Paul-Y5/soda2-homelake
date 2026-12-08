@@ -58,6 +58,11 @@ class _GlobFileConnector(Connector):
     def replay(self, con: duckdb.DuckDBPyConnection, store, key: str) -> duckdb.DuckDBPyRelation:
         return self.relation(con, SourceItem(key=store.url(key), fingerprint=""))
 
+    def raw(self, item: SourceItem) -> tuple[str, bytes] | None:
+        """S3 objects have no local file to copy: hand the bytes to the bronze copy."""
+        if item.key.startswith("s3://"):
+            return os.path.basename(item.key), read_url(item.key)
+        return None
 
 class _PyFileConnector(_GlobFileConnector):
     """Files read in Python (not by DuckDB). src: local path or file-like."""
