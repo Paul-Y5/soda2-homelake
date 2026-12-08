@@ -182,11 +182,11 @@ Each `[sources.<name>]` in `homelake.toml` is one source:
 
 | Key | Meaning |
 |---|---|
-| `kind` | Connector: `csv`, `json`, `parquet`, `postgres`, `api` (Excel, XML, PDF, Avro and ORC are not implemented yet) |
+| `kind` | Connector: `csv`, `json`, `parquet`, `avro`, `excel`, `orc`, `xml`, `pdf`, `postgres`, `api` |
 | `uri` | Where the data is: a glob, a PostgreSQL DSN or a URL |
 | `mode` | `ingest` (copied to Parquet: snapshots, schema evolution, compaction) or `federate` (read in place on every query, always fresh) |
 | `dataset` | Dataset the source feeds (default: the source name). Several sources can share one, e.g. CSV + JSON of the same entity |
-| `options` | Passed to the connector, e.g. `delim` for CSV, `tables` for PostgreSQL, `records_path` and `time_column` for APIs, `partition_by` for ingest |
+| `options` | Passed to the connector, e.g. `delim` for CSV, `tables` for PostgreSQL, `records_path` and `time_column` for APIs, `record_tag` (required) for XML, `sheet` for Excel, `partition_by` for ingest |
 
 ## Scope
 
