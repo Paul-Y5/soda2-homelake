@@ -6,6 +6,7 @@ Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommit
 from __future__ import annotations
 
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Protocol
@@ -28,6 +29,9 @@ class ObjectStore(Protocol):
 
     def list(self, prefix: str) -> list[tuple[str, int]]:
         """(key, size_bytes) under prefix."""
+
+    def stale(self, prefix: str, older_than_s: int) -> list[str]:
+        """Keys under prefix last written more than `older_than_s` seconds ago (GC)."""
 
     def put(self, local_path: str, key: str) -> None:
         """Upload a local file as `key` (bronze copies of raw sources)."""
@@ -68,6 +72,10 @@ class LocalStore:
             if p.is_file()
         ]
 
+    def stale(self, prefix: str, older_than_s: int) -> list[str]:
+        cutoff = time.time() - older_than_s
+        return [k for k, _ in self.list(prefix) if (self.root / k).stat().st_mtime <= cutoff]
+
     def put(self, local_path: str, key: str) -> None:
         shutil.copyfile(local_path, self.url(key))
 
@@ -105,6 +113,9 @@ class S3Store:
 
     def list(self, prefix: str) -> list[tuple[str, int]]:
         raise NotImplementedError  # TODO: paginate list_objects_v2
+
+    def stale(self, prefix: str, older_than_s: int) -> list[str]:
+        raise NotImplementedError  # TODO: list_objects_v2 LastModified
 
     def put(self, local_path: str, key: str) -> None:
         self.s3.upload_file(local_path, self.bucket, key)

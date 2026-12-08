@@ -171,3 +171,26 @@ def test_rebuild_restores_lost_silver(lake_cli, capsys):
     assert run("sql", "SELECT count(*) AS n FROM s") == 0
     assert "1" in capsys.readouterr().out
     assert run("rebuild", "nope") == 1
+
+
+def test_gc_after_rebuild(lake_cli, capsys):
+    run, use_lake = lake_cli
+    root = use_lake("lake")
+    assert run("ingest") == 0
+    old = {p for p in (root / "silver").rglob("*.parquet")}
+    assert run("rebuild", "s") == 0
+    capsys.readouterr()
+
+    assert run("gc") == 0  # default retention keeps the replaced file
+    assert "deleted 0 tombstoned" in capsys.readouterr().out
+    assert run("gc", "--retention", "0", "--dry-run") == 0
+    assert "would delete 1 tombstoned" in capsys.readouterr().out
+    assert all(p.exists() for p in old)
+
+    assert run("gc", "--retention", "0") == 0
+    assert not any(p.exists() for p in old)
+    assert any((root / "bronze").rglob("*.csv"))
+    assert run("sql", "SELECT count(*) FROM s") == 0
+    capsys.readouterr()
+    assert run("sql", "SELECT count(*) FROM s", "--as-of", "s=1") == 1  # time travel gone
+    assert "deleted (gc)" in capsys.readouterr().err

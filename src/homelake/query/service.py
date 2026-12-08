@@ -109,7 +109,7 @@ class QueryService:
                     hint = (
                         f"`homelake rebuild {ds}` restores it"
                         if ds not in as_of
-                        else "files of an old snapshot are gone; rebuild restores only the current one"
+                        else "old snapshot files deleted (gc) or lost; rebuild restores only the current one"
                     )
                     self.skipped[ds] = f"{str(e).splitlines()[0]} ({hint})"
             self._federate_all(con, wanted)

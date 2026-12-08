@@ -112,10 +112,13 @@ Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw
 | `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
 | `homelake history DATASET` | Schema versions and snapshots of a dataset |
 | `homelake rebuild DATASET` | Regenerate a dataset's silver files from its bronze copies |
+| `homelake gc [--retention SECONDS] [--dry-run]` | Delete silver files no snapshot or running query needs anymore |
 | `homelake init` | Create or update the catalog tables and bind the catalog to the lake |
 | `homelake reset --yes` | Empty the catalog and delete the lake (start over) |
 
-`monitor`, `compact` and `gc` are not implemented yet.
+`gc` deletes files replaced by a commit (e.g. by `rebuild`) once they are older than the retention (`GC_RETENTION_SECONDS`, default 600) and no running query reads them, plus files no commit references (crashed ingestions). Time travel to snapshots whose files were collected stops working; bronze is never deleted.
+
+`monitor` and `compact` are not implemented yet.
 
 ### 1. Ingest live data (no local files needed)
 

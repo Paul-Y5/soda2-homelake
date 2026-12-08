@@ -59,5 +59,5 @@ Old files are reconciled **lazily** at query time. Compaction rewrites them to t
 ## Decisions
 
 - **Formats:** all formats in the brief are covered by thin connectors. CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, API and PDF use small Python adapters. PDF is read as one row per page; table extraction is future work.
-- **GC:** by read leases plus a retention period (implemented in the catalog). Not compared experimentally.
+- **GC:** by read leases plus a retention period (`homelake gc`); also removes orphan files no commit references. Not compared experimentally.
 - **Storage:** RustFS. First task: a spike to confirm DuckDB `httpfs` works with it (globbing, multipart writes). If it fails, fall back to a local folder and keep S3 as a read-only source.

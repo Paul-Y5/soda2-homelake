@@ -6,7 +6,7 @@ can be driven step by step from a terminal during the presentation.
     homelake ingest [SOURCE]      run one ingestion pass (new/changed items only)
     homelake monitor              poll sources forever
     homelake compact [--loop]     run the compaction middleware
-    homelake gc                   delete unreferenced tombstoned files
+    homelake gc [--dry-run]       delete files no snapshot or reader needs anymore
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
@@ -24,6 +24,7 @@ import sys
 import duckdb
 
 from homelake.catalog import Catalog, CommitConflict, LakeMismatch
+from homelake.compaction.gc import collect
 from homelake.config import settings
 from homelake.connectors import connector_for
 from homelake.ingestion import ingest_item, rebuild
@@ -46,7 +47,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ingest").add_argument("source", nargs="?")
     sub.add_parser("monitor")
     sub.add_parser("compact").add_argument("--loop", action="store_true")
-    sub.add_parser("gc")
+    gc = sub.add_parser("gc")
+    gc.add_argument(
+        "--retention",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="keep files removed less than this long ago (default GC_RETENTION_SECONDS)",
+    )
+    gc.add_argument("--dry-run", action="store_true", help="list what would be deleted")
     q = sub.add_parser("sql")
     q.add_argument("query")
     q.add_argument("--as-of", action="append", default=[], metavar="DATASET=SNAPSHOT")
@@ -210,6 +219,23 @@ def cmd_rebuild(args) -> int:
     return 0
 
 
+def cmd_gc(args) -> int:
+    catalog, store = _open()
+    retention = settings.gc_retention_seconds if args.retention is None else args.retention
+    if retention < 0:
+        raise ValueError("--retention must be >= 0")
+    res = collect(catalog, store, retention, dry_run=args.dry_run)
+    verb = "would delete" if args.dry_run else "deleted"
+    if args.dry_run:
+        for key in res.tombstoned + res.orphans:
+            print(f"  {key}")
+    print(
+        f"{verb} {len(res.tombstoned)} tombstoned and {len(res.orphans)} orphan file(s) "
+        f"(retention {retention} s)"
+    )
+    return 0
+
+
 def cmd_studio(args) -> int:
     import subprocess
     from pathlib import Path
@@ -226,6 +252,7 @@ COMMANDS = {
     "shell": cmd_shell,
     "history": cmd_history,
     "rebuild": cmd_rebuild,
+    "gc": cmd_gc,
     "studio": cmd_studio,
     "reset": cmd_reset,
 }

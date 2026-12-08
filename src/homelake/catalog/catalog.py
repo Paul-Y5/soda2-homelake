@@ -403,6 +403,12 @@ class Catalog:
                 "UPDATE hl.data_files SET deleted_at = now() WHERE path = ANY(%s)", (paths,)
             )
 
+    def known_paths(self) -> set[str]:
+        """Every file any commit ever added; anything else in the lake is an orphan."""
+        with self._tx() as cur:
+            cur.execute("SELECT path FROM hl.data_files")
+            return {r[0] for r in cur.fetchall()}
+
     # ---- workload stats ---------------------------------------------------------
 
     def record_read(self, dataset: str, partitions: list[str]) -> None:
