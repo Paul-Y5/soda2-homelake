@@ -96,17 +96,24 @@ def template(name: str, files: int, rows: int, partitioned: bool) -> tuple[Path,
     return tdir, entries
 
 
-def load_lake(
-    cat: Catalog, run: str, datasets: dict[str, tuple[Path, list[dict]]], batch: int = 100
-) -> LocalStore:
-    """Fresh lake data/exp/<run> (and empty catalog) holding each template, committed `batch` files per
-    append (as a stream of ingestions would)."""
+def fresh_lake(cat: Catalog, run: str) -> LocalStore:
+    """Empty lake data/exp/<run>, and the catalog emptied and bound to it."""
     root = EXP_DIR / run
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
     store = LocalStore(str(root))
     cat.reset()  # one catalog per run: it binds to one lake
     cat.bind_lake(store.location)
+    return store
+
+
+def load_lake(
+    cat: Catalog, run: str, datasets: dict[str, tuple[Path, list[dict]]], batch: int = 100
+) -> LocalStore:
+    """Fresh lake data/exp/<run> (and empty catalog) holding each template, committed `batch` files per
+    append (as a stream of ingestions would)."""
+    store = fresh_lake(cat, run)
+    root = Path(store.location)
     for ds, (tdir, entries) in datasets.items():
         shutil.copytree(tdir / "silver", root / "silver", dirs_exist_ok=True)
         partitioned = any(e["partition"] for e in entries)

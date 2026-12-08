@@ -54,3 +54,11 @@ def test_narrower_incoming_type_is_not_a_change():
     # A CSV with only whole numbers sniffs as BIGINT for a DOUBLE column: it still fits.
     current = [("id", "BIGINT"), ("amount", "DOUBLE")]
     assert diff_schemas(current, [("id", "BIGINT"), ("amount", "BIGINT")]) == []
+
+
+def test_typed_to_text_is_incompatible_but_text_column_takes_any_type():
+    # Promoting value INTEGER -> VARCHAR would break sum(value) in existing queries.
+    (change,) = diff_schemas([("value", "INTEGER")], [("value", "VARCHAR")])
+    assert change.kind is ChangeKind.INCOMPATIBLE_TYPE
+    # A typed batch for a VARCHAR column is cast on write: no change.
+    assert diff_schemas([("value", "VARCHAR")], [("value", "BIGINT")]) == []

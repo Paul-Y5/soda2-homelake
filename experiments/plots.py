@@ -67,6 +67,46 @@ def bar_labels(ax, bars, fmt="{:.0f}") -> None:
         )
 
 
+def e1_scale() -> None:
+    """Same join federated (read in place) vs ingested (lake Parquet), as data grows."""
+    rows = read("e1_scale.csv")
+    n = [int(r["readings"]) for r in rows]
+    fed = [float(r["federated_ms"]) for r in rows]
+    ing = [float(r["ingested_ms"]) for r in rows]
+    fig, ax = plt.subplots(figsize=(6.5, 3))
+    ax.plot(n, fed, color=ORANGE, lw=2, marker="o", ms=5, label="federated: read in place")
+    ax.plot(n, ing, color=BLUE, lw=2, marker="o", ms=5, label="ingested: lake Parquet")
+    for x, f, i in zip(n, fed, ing, strict=True):
+        ax.annotate(
+            f"{f / i:.1f}×",
+            (x, f),
+            xytext=(0, 7),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7,
+            color=MUTED,
+        )
+    ax.set_xscale("log")
+    ax.set_xticks(n, [f"{x:,}".replace(",", " ") for x in n])
+    ax.minorticks_off()
+    ax.set_xlabel("sensor readings (rows, log scale)")
+    ax.set_ylabel("query latency, median (ms)")
+    ax.text(
+        0.01,
+        0.97,
+        "× = how much faster ingested is",
+        transform=ax.transAxes,
+        fontsize=7,
+        color=MUTED,
+        va="top",
+    )
+    ax.set_ylim(0, max(fed) * 1.15)
+    ax.set_xlim(n[0] / 3, n[-1] * 2)
+    ax.set_title("E1: readings (JSON) x devices (CSV) x tariffs (Parquet) x owners (PostgreSQL)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2)
+    save(fig, "e1_scale")
+
+
 def e3_before_after() -> None:
     """Latency of each query on 10k small files vs after compaction (128 MB target)."""
     rows = {r["target_mb"]: r for r in read("e3_sweep.csv")}
@@ -211,6 +251,7 @@ def e4_timeline() -> None:
 
 def main() -> None:
     for name, fn in [
+        ("e1_scale.csv", e1_scale),
         ("e3_sweep.csv", e3_before_after),
         ("e3_sweep.csv", e3_sweep),
         ("e3_policy.csv", e3_policy),
