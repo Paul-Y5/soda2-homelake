@@ -85,7 +85,6 @@ def test_duckdb_connector_reads_s3_items(bucket):
     assert conn.relation(connect(), item).fetchall() == [(1, 1.5), (2, 2.5)]
 
 
-@pytest.mark.xfail(reason="step 3: Python readers must fetch s3:// bytes", strict=True)
 def test_python_connector_reads_s3_items(bucket):
     bucket("cat/p.xml", XML)
     conn = connector_for(

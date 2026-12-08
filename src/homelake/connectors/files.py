@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.orc
 
 from homelake.connectors.base import Connector, SourceItem
-from homelake.storage import s3_client
+from homelake.storage import read_url, s3_client
 
 
 class _GlobFileConnector(Connector):
@@ -66,7 +66,8 @@ class _PyFileConnector(_GlobFileConnector):
         raise NotImplementedError
 
     def relation(self, con, item):
-        return self._read(con, item.key, os.path.basename(item.key))
+        src = io.BytesIO(read_url(item.key)) if item.key.startswith("s3://") else item.key
+        return self._read(con, src, os.path.basename(item.key))
 
     def replay(self, con, store, key):
         name = os.path.basename(key).split("-", 1)[-1]  # drop the bronze uuid prefix

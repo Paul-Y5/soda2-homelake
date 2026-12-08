@@ -152,6 +152,12 @@ class S3Store:
             )
 
 
+def read_url(url: str) -> bytes:
+    """Bytes of an s3://bucket/key object."""
+    bucket, _, key = url.removeprefix("s3://").partition("/")
+    return s3_client().get_object(Bucket=bucket, Key=key)["Body"].read()
+
+
 def s3_client(s: Settings = settings):
     import boto3
 

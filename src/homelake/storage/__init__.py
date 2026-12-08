@@ -5,6 +5,7 @@ from homelake.storage.store import (
     connect,
     data_path,
     make_store,
+    read_url,
     s3_client,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "connect",
     "data_path",
     "make_store",
+    "read_url",
     "s3_client",
 ]
