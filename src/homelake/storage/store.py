@@ -112,11 +112,25 @@ class S3Store:
             aws_secret_access_key=s.s3_secret_key,
         )
 
+        try:
+            self.s3.head_bucket(Bucket=self.bucket)
+        except self.s3.exceptions.ClientError:
+            self.s3.create_bucket(Bucket=self.bucket)
+
     def url(self, key: str) -> str:
         return f"s3://{self.bucket}/{key}"
 
     def list(self, prefix: str) -> list[tuple[str, int]]:
-        raise NotImplementedError  # TODO: paginate list_objects_v2
+
+        base = prefix.rstrip("/") + "/" if prefix else ""
+        found = []
+        for page in self.s3.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=prefix
+        ):
+            for o in page.get("Contents", []):
+                if o["Key"] == prefix or o["Key"].startswith(base):
+                    found.append((o["Key"], o["Size"]))
+        return found
 
     def put(self, local_path: str, key: str) -> None:
         self.s3.upload_file(local_path, self.bucket, key)
@@ -130,10 +144,19 @@ class S3Store:
     def move(self, src: str, dst: str) -> None:
         # S3 has no rename: copy + delete. Not atomic — that is fine, because
         # visibility is decided by the catalog commit, not by the object path.
-        raise NotImplementedError  # TODO
+        self.s3.copy_object(
+            Bucket=self.bucket, Key=dst, CopySource={"Bucket": self.bucket, "Key": src}
+        )
+        self.s3.delete_object(Bucket=self.bucket, Key=src)
 
     def delete(self, keys: list[str]) -> None:
-        raise NotImplementedError  # TODO: delete_objects in batches of 1000
+        for i in range(0, len(keys), 1000):
+            lote = keys[i : i + 1000]
+
+            self.s3.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": k} for k in lote], "Quiet": True},
+            )
 
 
 def make_store(s: Settings) -> ObjectStore:
