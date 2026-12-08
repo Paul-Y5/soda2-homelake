@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import io
 import os
+import re
 import xml.etree.ElementTree as ET
 
 import duckdb
@@ -13,6 +15,7 @@ import pyarrow as pa
 import pyarrow.orc
 
 from homelake.connectors.base import Connector, SourceItem
+from homelake.storage import s3_client
 
 
 class _GlobFileConnector(Connector):
@@ -20,11 +23,29 @@ class _GlobFileConnector(Connector):
     extension: str = ""
 
     def discover(self) -> list[SourceItem]:
-        # TODO: s3:// URIs -> use duckdb `glob()` table function or the ObjectStore.
         items = []
-        for path in sorted(glob.glob(self.spec.uri, recursive=True)):
-            st = os.stat(path)
-            items.append(SourceItem(key=path, fingerprint=f"{st.st_mtime_ns}:{st.st_size}"))
+
+        # S3
+        if self.spec.uri.startswith("s3://"):
+            s3 = s3_client()
+            bucket, _, pattern = self.spec.uri.removeprefix("s3://").partition("/")
+            prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+
+            for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+                for o in page.get("Contents", []):
+                    if fnmatch.fnmatchcase(o["Key"], pattern):
+                        items.append(
+                            SourceItem(
+                                key=f"s3://{bucket}/{o['Key']}",
+                                fingerprint=f"{o['ETag']}:{o['Size']}",
+                            )
+                        )
+
+        # LocalStorage
+        else:
+            for path in sorted(glob.glob(self.spec.uri, recursive=True)):
+                st = os.stat(path)
+                items.append(SourceItem(key=path, fingerprint=f"{st.st_mtime_ns}:{st.st_size}"))
         return items
 
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:

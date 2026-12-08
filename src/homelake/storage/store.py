@@ -101,16 +101,9 @@ class S3Store:
     """RustFS / MinIO / AWS S3 via boto3 (DuckDB reads through httpfs)."""
 
     def __init__(self, s: Settings):
-        import boto3
-
         self.bucket = s.s3_bucket
         self.location = f"s3://{s.s3_bucket}"
-        self.s3 = boto3.client(
-            "s3",
-            endpoint_url=f"http://{s.s3_endpoint}",
-            aws_access_key_id=s.s3_access_key,
-            aws_secret_access_key=s.s3_secret_key,
-        )
+        self.s3 = s3_client(s)
 
         try:
             self.s3.head_bucket(Bucket=self.bucket)
@@ -157,6 +150,17 @@ class S3Store:
                 Bucket=self.bucket,
                 Delete={"Objects": [{"Key": k} for k in lote], "Quiet": True},
             )
+
+
+def s3_client(s: Settings = settings):
+    import boto3
+
+    return boto3.client(
+        "s3",
+        endpoint_url=f"http://{s.s3_endpoint}",
+        aws_access_key_id=s.s3_access_key,
+        aws_secret_access_key=s.s3_secret_key,
+    )
 
 
 def make_store(s: Settings) -> ObjectStore:
