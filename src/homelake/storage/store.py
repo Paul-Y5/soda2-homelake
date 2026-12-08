@@ -10,7 +10,9 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from homelake.config import Settings
+import duckdb
+
+from homelake.config import Settings, settings
 from homelake.models import Layer
 
 
@@ -18,6 +20,16 @@ def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = F
     prefix = "_staging/" if staging else ""
     part = f"{partition}/" if partition else ""
     return f"{prefix}{layer.value}/{dataset}/{part}{uuid.uuid4().hex}.parquet"
+
+
+def connect(s: Settings = settings) -> duckdb.DuckDBPyConnection:
+    """DuckDB connection that can read/write s3:// (RustFS)."""
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs")
+    con.execute(f"""CREATE OR REPLACE SECRET rustfs (
+        TYPE s3, KEY_ID '{s.s3_access_key}', SECRET '{s.s3_secret_key}',
+        ENDPOINT '{s.s3_endpoint}', URL_STYLE 'path', USE_SSL false)""")
+    return con
 
 
 class ObjectStore(Protocol):

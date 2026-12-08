@@ -17,7 +17,7 @@ import duckdb
 from homelake.catalog import Catalog
 from homelake.connectors import SourceItem, connector_for
 from homelake.models import Snapshot, SourceSpec
-from homelake.storage import ObjectStore
+from homelake.storage import ObjectStore, connect
 
 
 def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: list[str]) -> str:
@@ -94,7 +94,7 @@ class QueryService:
         def wanted(name: str) -> bool:
             return only is None or name.lower() in only
 
-        con = duckdb.connect()
+        con = connect()
         leases = []
         self.skipped = {}
         try:
