@@ -64,6 +64,7 @@ class _GlobFileConnector(Connector):
             return os.path.basename(item.key), read_url(item.key)
         return None
 
+
 class _PyFileConnector(_GlobFileConnector):
     """Files read in Python (not by DuckDB). src: local path or file-like."""
 

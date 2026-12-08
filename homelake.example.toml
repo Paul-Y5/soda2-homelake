@@ -56,3 +56,11 @@ kind = "api"
 uri = "https://api.energy-charts.info/price?bzn=PT"
 mode = "federate"
 options = { time_column = "unix_seconds" }
+
+# ---- Object store (RustFS / S3) source. Uses the S3_* credentials of the lake. ----
+# Create the bucket and upload files first (RustFS console: http://localhost:9001).
+# [sources.sales_s3]
+# kind = "csv"
+# uri = "s3://sources/sales/*.csv"
+# mode = "ingest"
+# dataset = "sales_csv"
