@@ -194,3 +194,28 @@ def test_gc_after_rebuild(lake_cli, capsys):
     capsys.readouterr()
     assert run("sql", "SELECT count(*) FROM s", "--as-of", "s=1") == 1  # time travel gone
     assert "deleted (gc)" in capsys.readouterr().err
+
+
+def test_source_add_folder_then_ingest(lake_cli, tmp_path, capsys):
+    run, use_lake = lake_cli
+    use_lake("lake")
+    cfg = tmp_path / "homelake.toml"
+    folder = tmp_path / "sensors"
+    (folder / "2026-12").mkdir(parents=True)
+    (folder / "2026-12" / "a.csv").write_text("room,temp\nkitchen,21.5\n")
+    before = cfg.read_text()
+
+    assert run("source", "add", "sensors", str(folder), "--option", 'partition_by=["room"]') == 0
+    out = capsys.readouterr().out
+    assert "1 item(s)" in out and "temp DOUBLE" in out and "homelake ingest sensors" in out
+    assert run("ingest", "sensors") == 0
+    assert run("sql", "SELECT room, temp FROM sensors") == 0
+    assert "kitchen" in capsys.readouterr().out
+
+    (folder / "bad.json").write_text("{ nope")
+    assert run("source", "add", "broken", str(folder / "bad.json")) == 1
+    assert "could not read" in capsys.readouterr().err
+    assert run("source", "add", "sensors", str(folder)) == 1  # name taken
+    assert run("source", "remove", "sensors") == 0
+    assert cfg.read_text() == before
+    assert run("sql", "SELECT count(*) FROM sensors") == 0  # ingested data stays

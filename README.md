@@ -106,8 +106,11 @@ Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw
 
 | Command | What it does |
 |---|---|
-| `homelake sources` | List the sources declared in `homelake.toml` |
+| `homelake sources` | List the sources declared in `homelake.toml` (also `homelake source list`) |
+| `homelake source add NAME URI [--kind K] [--mode M] [--dataset D] [--option K=V]` | Declare a source in `homelake.toml`, after reading a sample of it |
+| `homelake source remove NAME` | Delete a source declaration (data already ingested stays) |
 | `homelake ingest [SOURCE]` | Ingest new or changed items of `mode = "ingest"` sources (all, or one) |
+| `homelake monitor [--interval S] [--api-interval S]` | Keep ingesting new or changed items as they appear (Ctrl-C to stop) |
 | `homelake sql "SELECT ..." [--as-of DATASET=SNAPSHOT]` | One query over datasets, federated sources and the catalog (`hl.*`) |
 | `homelake shell [--as-of ...]` | Interactive SQL; end statements with `;`, quit with `\q` |
 | `homelake history DATASET` | Schema versions and snapshots of a dataset |
@@ -125,7 +128,7 @@ Every ingested item is first kept as-is in `bronze/` (the CSV/JSON file, the raw
 - **How much:** `--max-mb` (or `COMPACT_MAX_MB`) caps the input rewritten per cycle; the highest-scoring work of all datasets goes first and the rest waits for the next cycle. Default 0 = no limit.
 - `--loop` repeats every `--interval` seconds (Ctrl-C to stop): the background middleware, with the throttle keeping each cycle short.
 
-`monitor` is not implemented yet.
+`monitor` polls the ingest sources (files every `--interval`, default 10 s; APIs every `--api-interval`, default 300 s) and ingests what changed, printing one line per item. It re-reads `homelake.toml` every cycle, so `homelake source add` takes effect without a restart. A source that fails (API down, malformed file) is reported once and retried on the next poll; the others keep going.
 
 ### 1. Ingest live data (no local files needed)
 
@@ -178,7 +181,16 @@ uv run homelake sql "SELECT * FROM hl.quarantine"   # breaking schema changes la
 
 ### Declaring sources
 
-Each `[sources.<name>]` in `homelake.toml` is one source:
+Each `[sources.<name>]` in `homelake.toml` is one source. Edit the file, or let the CLI write the block; it guesses `kind` from the URI and reads a sample first, so a wrong path, URL or format fails right away:
+
+```bash
+uv run homelake source add sensors data/raw/sensors                # folder -> data/raw/sensors/**/*.csv
+uv run homelake source add inbox data/raw/inbox --kind json        # empty folder: files land later
+uv run homelake source add prices "https://api.example/prices" --mode federate \
+    --option records_path=data --option time_column=time
+uv run homelake source add rooms data/raw/rooms/*.csv --option 'partition_by=["room"]'
+uv run homelake source remove sensors
+```
 
 | Key | Meaning |
 |---|---|
