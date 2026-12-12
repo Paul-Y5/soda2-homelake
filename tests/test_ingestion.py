@@ -8,7 +8,7 @@ from homelake.catalog import CommitConflict
 from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
 from homelake.ingestion import ingest_item, rebuild
-from homelake.models import SourceSpec
+from homelake.models import INGEST_ID, SourceSpec
 from homelake.schema import Decision
 from homelake.storage import LocalStore
 
@@ -35,7 +35,8 @@ def env(catalog, tmp_path):
         snap = catalog.snapshot(dataset)
         urls = [store.url(f.path) for f in snap.files]
         return con.sql(
-            f"SELECT * FROM read_parquet({urls}, union_by_name = true) ORDER BY id"
+            f"SELECT * EXCLUDE ({INGEST_ID}) "
+            f"FROM read_parquet({urls}, union_by_name = true) ORDER BY id"
         ).fetchall()
 
     return ingest, rows, catalog, store
@@ -214,3 +215,24 @@ def test_hive_folders_of_the_source_stay_columns(env, tmp_path):
     assert rows() == [(1, 1.5, 2026)]
     rebuild(duckdb.connect(), catalog, store, "sales")
     assert rows() == [(1, 1.5, 2026)]
+
+
+def test_ingest_records_where_the_rows_came_from(env, tmp_path):
+    ingest, _, catalog, store = env
+    ingest("a.csv", "id\n1\n2\n")
+
+    ((_, summary),) = catalog.ingest_log("sales")
+    assert summary["item"] == str(tmp_path / "raw" / "a.csv")
+    assert summary["fingerprint"] == "x"
+    (f,) = catalog.snapshot("sales").files
+    ids = duckdb.sql(f"SELECT DISTINCT {INGEST_ID} FROM '{store.url(f.path)}'").fetchall()
+    assert ids == [(summary["ingest_id"],)]
+
+
+@pytest.mark.parametrize("column", [INGEST_ID, INGEST_ID.upper()])
+def test_reserved_column_is_refused(env, column):
+    ingest, _, catalog, store = env
+    with pytest.raises(ValueError, match="reserved"):
+        ingest("a.csv", f"id,{column}\n1,x\n")
+    assert catalog.current_schema("sales") == (0, [])
+    assert store.list("bronze/sales") == []

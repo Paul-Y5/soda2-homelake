@@ -9,8 +9,8 @@ from homelake.compaction.compactor import Bin, Compactor
 from homelake.compaction.gc import collect
 from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
-from homelake.ingestion import ingest_item
-from homelake.models import DataFile, SourceSpec
+from homelake.ingestion import ingest_item, pipeline, rebuild
+from homelake.models import INGEST_ID, DataFile, SourceSpec
 from homelake.query import QueryService
 from homelake.storage import LocalStore
 
@@ -74,7 +74,8 @@ def lake(catalog, tmp_path):
         files = catalog.snapshot("ev", snapshot).files
         urls = [store.url(f.path) for f in files]
         return con.sql(
-            f"SELECT * FROM read_parquet({urls}, union_by_name = true) ORDER BY id"
+            f"SELECT * EXCLUDE ({INGEST_ID}) "
+            f"FROM read_parquet({urls}, union_by_name = true) ORDER BY id"
         ).fetchall()
 
     return ingest, rows, catalog, store
@@ -213,3 +214,66 @@ def test_throttle_compacts_the_hot_dataset_first(lake):
 
     baseline = Compactor(catalog, store, settings, 2, policy="baseline")
     assert baseline.plan("cold", 3) == []  # already compacted: one file left
+
+
+def origins(catalog, store):
+    """{row id: ingest id} read from the live silver files."""
+    urls = [store.url(f.path) for f in catalog.snapshot("ev").files]
+    return dict(
+        duckdb.sql(
+            f"SELECT id, {INGEST_ID} FROM read_parquet({urls}, union_by_name = true)"
+        ).fetchall()
+    )
+
+
+@pytest.mark.integration
+def test_rows_keep_their_ingest_id_after_compaction_and_rebuild(lake):
+    ingest, _, catalog, store = lake
+    for i in range(3):
+        ingest(f"a{i}.csv", f"id,room\n{i},kitchen\n{10 + i},bath\n", partition_by=["room"])
+    ids = [s["ingest_id"] for _, s in catalog.ingest_log("ev")]
+    assert len(set(ids)) == 3
+    expected = {i + d: ids[i] for i in range(3) for d in (0, 10)}
+
+    assert origins(catalog, store) == expected
+    assert compactor(catalog, store).compact("ev").outputs == 2
+    assert origins(catalog, store) == expected
+    rebuild(duckdb.connect(), catalog, store, "ev")
+    assert origins(catalog, store) == expected
+
+
+@pytest.mark.integration
+def test_ingest_id_is_hidden_from_queries(lake):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id\n1\n")
+    ingest("b.csv", "id\n2\n")
+    compactor(catalog, store).compact("ev")
+
+    assert catalog.current_schema("ev") == (1, [("id", "BIGINT")])
+    with QueryService(catalog, store, []).session() as con:
+        assert con.sql("SELECT * FROM ev").columns == ["id"]
+
+
+@pytest.mark.integration
+def test_files_from_before_ingest_ids(lake, monkeypatch):
+    """Compaction mixes them with new files (NULL origin); rebuild gives them one."""
+    ingest, rows, catalog, store = lake
+    real_write, real_commit = pipeline.write_files, pipeline._commit_append
+    with monkeypatch.context() as m:  # an append as it was before ingest ids
+        m.setattr(pipeline, "write_files", lambda *a: real_write(*a[:7]))
+        new = {"ingest_id", "item", "fingerprint"}
+        m.setattr(
+            pipeline,
+            "_commit_append",
+            lambda c, d, f, s: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}),
+        )
+        ingest("old.csv", "id\n1\n")
+    ingest("new.csv", "id\n2\n")
+    new_id = catalog.ingest_log("ev")[1][1]["ingest_id"]
+
+    compactor(catalog, store).compact("ev")
+    assert origins(catalog, store) == {1: None, 2: new_id}
+    assert rows() == [(1,), (2,)]
+
+    rebuild(duckdb.connect(), catalog, store, "ev")
+    assert origins(catalog, store) == {1: "snapshot:1", 2: new_id}
