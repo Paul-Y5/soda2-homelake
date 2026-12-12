@@ -31,14 +31,15 @@ class Connector(ABC):
 
     @abstractmethod
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
-        """A DuckDB relation over one item. Used both for ingestion and for federation."""
+        """A DuckDB relation over one item, read in place: federation, and ingestion of
+        items without a bronze copy."""
 
     def raw(self, item: SourceItem) -> tuple[str, bytes] | None:
         """(file name, bytes) of what the source returned, for the bronze copy.
 
         Only needed for non-file items (API responses...): file items are copied
-        straight from disk. Must return the same bytes relation() read, so bronze and
-        silver always agree. None = nothing to keep (e.g. a database table).
+        straight from disk. Ingestion reads that copy back with replay().
+        None = nothing to keep (e.g. a database table): ingestion uses relation().
         """
         return None
 
@@ -46,7 +47,7 @@ class Connector(ABC):
         self, con: duckdb.DuckDBPyConnection, store: ObjectStore, key: str
     ) -> duckdb.DuckDBPyRelation:
         """A relation over a bronze copy this connector made, read exactly as
-        relation() read the original (`homelake rebuild`)."""
+        relation() reads the original (ingestion and `homelake rebuild`)."""
         raise NotImplementedError(f"{self.kind}: no bronze copy to replay")
 
     def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:

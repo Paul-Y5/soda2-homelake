@@ -176,3 +176,41 @@ def test_rebuild_needs_the_bronze_copies(env):
     with pytest.raises(FileNotFoundError, match="bronze copies are missing"):
         rebuild(duckdb.connect(), catalog, store, "sales")
     assert catalog.current_snapshot_id("sales") == 1  # nothing committed
+
+
+def test_silver_matches_bronze_if_the_source_changes_meanwhile(env, tmp_path, monkeypatch):
+    ingest, rows, _, store = env
+    real_put = store.put
+
+    def put_then_change(local_path, key):
+        real_put(local_path, key)
+        (tmp_path / "raw" / "a.csv").write_text("id,amount\n1,99.5\n")
+
+    monkeypatch.setattr(store, "put", put_then_change)
+    ingest("a.csv", "id,amount\n1,1.5\n")
+
+    ((key, _),) = store.list("bronze/sales")
+    assert store.get_bytes(key) == b"id,amount\n1,1.5\n"
+    assert rows() == [(1, 1.5)]
+
+
+def test_failed_ingest_leaves_no_bronze_copy(env, tmp_path):
+    _, _, catalog, store = env
+    bad = tmp_path / "raw" / "bad.json"
+    bad.write_text("{ not json")
+    conn = connector_for(SourceSpec(name="src", kind="json", uri=str(bad)))
+
+    with pytest.raises(duckdb.Error) as err:
+        ingest_item(duckdb.connect(), catalog, store, conn, "sales", SourceItem(str(bad), "x"))
+    assert str(bad) in str(err.value) and "bronze" not in str(err.value)
+    assert store.list("bronze/sales") == []
+
+
+def test_hive_folders_of_the_source_stay_columns(env, tmp_path):
+    ingest, rows, catalog, store = env
+    (tmp_path / "raw" / "year=2026").mkdir()
+    ingest("year=2026/a.csv", "id,amount\n1,1.5\n")
+
+    assert rows() == [(1, 1.5, 2026)]
+    rebuild(duckdb.connect(), catalog, store, "sales")
+    assert rows() == [(1, 1.5, 2026)]
