@@ -45,7 +45,7 @@ from homelake.platform.sources import (
 )
 from homelake.query import QueryService
 from homelake.query.service import referenced_names
-from homelake.storage import LocalStore, ObjectStore, connect, make_store
+from homelake.storage import LocalStore, ObjectStore, connect, make_store, uses_s3
 
 MAX_ROWS = 40
 
@@ -186,7 +186,7 @@ def cmd_ingest(args) -> int:
     catalog, store = _open()
     for ds in {s.dataset for s in specs} & set(catalog.datasets()):
         _check_files(catalog, store, ds)
-    con = connect()
+    con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
     for spec in specs:
         ingest_source(
             con,
@@ -322,7 +322,7 @@ def cmd_history(args) -> int:
 
 def cmd_rebuild(args) -> int:
     catalog, store = _open()
-    res = rebuild(connect(), catalog, store, args.dataset)
+    res = rebuild(connect(s3=uses_s3(store.location)), catalog, store, args.dataset)
     print(
         f"{args.dataset}: replayed {res.items} bronze item(s) -> {res.files} file(s), "
         f"{res.rows} rows (was {res.rows_before}), snapshot {res.snapshot_id}"
@@ -480,7 +480,7 @@ def _sample(spec: SourceSpec) -> None:
         if not items:
             print(f"warning: nothing matches {spec.uri} yet; the source is added anyway")
             return
-        rel = connector.relation(connect(), items[0])
+        rel = connector.relation(connect(s3=uses_s3(spec.uri)), items[0])
         cols = ", ".join(f"{c} {t}" for c, t in zip(rel.columns, rel.types, strict=True))
     except Exception as e:  # any reader error means a bad declaration
         raise ValueError(

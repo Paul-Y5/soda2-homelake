@@ -27,9 +27,23 @@ def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = F
     return f"{prefix}{layer.value}/{dataset}/{part}{uuid.uuid4().hex}.parquet"
 
 
-def connect(s: Settings = settings) -> duckdb.DuckDBPyConnection:
-    """DuckDB connection that can read/write s3:// (RustFS)."""
+def uses_s3(*locations: str) -> bool:
+    """True if any location (store.location, source uri) is on S3."""
+    return any(loc.startswith("s3://") for loc in locations)
+
+
+def connect(s3: bool | None = None, s: Settings = settings) -> duckdb.DuckDBPyConnection:
+    """DuckDB connection; with s3, it can also read/write s3:// (RustFS).
+
+    s3=None means "if the lake is on S3" (s.store). Loading httpfs costs ~18 ms per
+    connection (doubles a plain connect), and the query service opens one per query,
+    so local lakes with local sources skip it.
+    """
     con = duckdb.connect()
+    if s3 is None:
+        s3 = s.store == "s3"
+    if not s3:
+        return con
     con.execute("INSTALL httpfs; LOAD httpfs")
     con.execute(f"""CREATE OR REPLACE SECRET rustfs (
         TYPE s3, KEY_ID '{s.s3_access_key}', SECRET '{s.s3_secret_key}',

@@ -7,7 +7,7 @@ import uuid
 import pytest
 
 from homelake.config import settings
-from homelake.storage import LocalStore, S3Store, connect
+from homelake.storage import LocalStore, S3Store, connect, uses_s3
 
 
 @pytest.fixture(params=["local", "s3"])
@@ -133,6 +133,27 @@ def test_delete_more_than_one_batch(store):
 
 def test_duckdb_reads_and_writes_store_urls(store):
     """url() is what the pipeline hands DuckDB (needs the httpfs secret for s3://)."""
-    con = connect()
+    con = connect(s3=uses_s3(store.location))
     con.execute(f"COPY (SELECT 42 AS answer) TO '{store.url('silver/d/f.parquet')}'")
     assert con.sql(f"SELECT * FROM '{store.url('silver/d/f.parquet')}'").fetchall() == [(42,)]
+
+
+def _httpfs_loaded(con) -> bool:
+    sql = "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs'"
+    return con.execute(sql).fetchone()[0]
+
+
+def test_connect_loads_httpfs_only_when_asked():
+    """httpfs doubles the cost of a connection: local lakes must not pay for it."""
+    assert not _httpfs_loaded(connect(s3=False))
+    con = connect(s3=True)
+    assert _httpfs_loaded(con)
+    assert (
+        con.execute("SELECT count(*) FROM duckdb_secrets() WHERE name = 'rustfs'").fetchone()[0]
+        == 1
+    )
+
+
+def test_uses_s3():
+    assert uses_s3("/lake", "s3://src/sales/*.csv")
+    assert not uses_s3("/lake", "data/*.csv", "https://api.example.org")

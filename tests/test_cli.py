@@ -17,7 +17,9 @@ def test_parse_as_of():
 @pytest.mark.integration
 def test_ingest_then_sql(catalog, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
-        cli, "settings", dataclasses.replace(cli.settings, local_root=str(tmp_path / "lake"), store="local")
+        cli,
+        "settings",
+        dataclasses.replace(cli.settings, local_root=str(tmp_path / "lake"), store="local"),
     )
     raw = tmp_path / "raw"
     raw.mkdir()
@@ -51,7 +53,9 @@ def test_ingest_then_sql(catalog, tmp_path, monkeypatch, capsys):
 def test_sources_share_a_dataset(catalog, tmp_path, monkeypatch):
     """CSV + JSON sources feed one dataset, both ingested and federated."""
     monkeypatch.setattr(
-        cli, "settings", dataclasses.replace(cli.settings, local_root=str(tmp_path / "lake"), store="local")
+        cli,
+        "settings",
+        dataclasses.replace(cli.settings, local_root=str(tmp_path / "lake"), store="local"),
     )
     raw = tmp_path / "raw"
     raw.mkdir()
