@@ -24,6 +24,7 @@ Support for different data formats and sources:
 | Relational databases | PostgreSQL | DuckDB `postgres` scanner |
 | Object stores | RustFS (S3-compatible) | DuckDB `httpfs`; fallback: local folder |
 | APIs | REST / JSON | `httpx` → Arrow |
+| Object stores | RustFS (S3-compatible) | lake storage (`STORE=s3`) and sources (`uri = "s3://bucket/pattern"`), via DuckDB `httpfs` and boto3 |
 
 ### 2. Unified SQL
 Integrated SQL querying across all sources, including joins between different formats and systems.
@@ -98,7 +99,7 @@ uv run pytest                           # uses its own database, homelake_test
 
 ## Using the CLI
 
-Run every command from the repository root (paths in `homelake.toml` are relative to it). Lake files go to `data/lake/` (`LOCAL_ROOT`), the catalog to PostgreSQL (`PG_DSN`).
+Run every command from the repository root (paths in `homelake.toml` are relative to it). Lake files go to `data/lake/` (`LOCAL_ROOT`), the catalog to PostgreSQL (`PG_DSN`). With `STORE=s3` they go to the RustFS bucket `S3_BUCKET` instead (created on first use).
 
 The catalog and the lake belong together: the catalog remembers the lake location it was first used with and refuses any other, and `ingest` stops if committed files went missing (e.g. `data/lake/` was deleted). In both cases the error says what happened; `homelake reset --yes` starts over.
 
@@ -199,6 +200,7 @@ uv run homelake source remove sensors
 | `mode` | `ingest` (copied to Parquet: snapshots, schema evolution, compaction) or `federate` (read in place on every query, always fresh) |
 | `dataset` | Dataset the source feeds (default: the source name). Several sources can share one, e.g. CSV + JSON of the same entity |
 | `options` | Passed to the connector, e.g. `delim` for CSV, `tables` for PostgreSQL, `records_path` and `time_column` for APIs, `record_tag` (required) for XML, `sheet` for Excel, `partition_by` for ingest |
+| `uri` | Where the data is: a glob (local path or `s3://bucket/pattern`), a PostgreSQL DSN or a URL |
 
 ## Scope
 

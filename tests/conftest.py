@@ -5,6 +5,7 @@ import os
 DEV_DSN = os.getenv("PG_DSN", "postgresql://homelake:homelake@localhost:5432/homelake")
 TEST_DSN = os.getenv("PG_TEST_DSN", DEV_DSN.rsplit("/", 1)[0] + "/homelake_test")
 os.environ["PG_DSN"] = TEST_DSN
+os.environ["S3_BUCKET"] = os.getenv("S3_TEST_BUCKET", "homelake-test")
 
 import psycopg
 import pytest

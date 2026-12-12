@@ -5,15 +5,19 @@ Layout: {layer}/{dataset}/{partition}/{uuid}.parquet   (+ _staging/ for uncommit
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import shutil
 import stat
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 
-from homelake.config import Settings
+import duckdb
+
+from homelake.config import Settings, settings
 from homelake.models import Layer
 
 
@@ -21,6 +25,16 @@ def data_path(layer: Layer, dataset: str, partition: str = "", staging: bool = F
     prefix = "_staging/" if staging else ""
     part = f"{partition}/" if partition else ""
     return f"{prefix}{layer.value}/{dataset}/{part}{uuid.uuid4().hex}.parquet"
+
+
+def connect(s: Settings = settings) -> duckdb.DuckDBPyConnection:
+    """DuckDB connection that can read/write s3:// (RustFS)."""
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs")
+    con.execute(f"""CREATE OR REPLACE SECRET rustfs (
+        TYPE s3, KEY_ID '{s.s3_access_key}', SECRET '{s.s3_secret_key}',
+        ENDPOINT '{s.s3_endpoint}', URL_STYLE 'path', USE_SSL false)""")
+    return con
 
 
 class ObjectStore(Protocol):
@@ -113,25 +127,33 @@ class S3Store:
     """RustFS / MinIO / AWS S3 via boto3 (DuckDB reads through httpfs)."""
 
     def __init__(self, s: Settings):
-        import boto3
-
         self.bucket = s.s3_bucket
         self.location = f"s3://{s.s3_bucket}"
-        self.s3 = boto3.client(
-            "s3",
-            endpoint_url=f"http://{s.s3_endpoint}",
-            aws_access_key_id=s.s3_access_key,
-            aws_secret_access_key=s.s3_secret_key,
-        )
+        self.s3 = s3_client(s)
+
+        try:
+            self.s3.head_bucket(Bucket=self.bucket)
+        except self.s3.exceptions.ClientError:
+            self.s3.create_bucket(Bucket=self.bucket)
 
     def url(self, key: str) -> str:
         return f"s3://{self.bucket}/{key}"
 
+    def _objects(self, prefix: str) -> Iterator[dict]:
+        """Objects under prefix as a folder (see list), as list_objects_v2 returns them."""
+        base = prefix.rstrip("/") + "/" if prefix else ""
+        pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+        for page in pages:
+            for o in page.get("Contents", []):
+                if o["Key"] == prefix or o["Key"].startswith(base):
+                    yield o
+
     def list(self, prefix: str) -> list[tuple[str, int]]:
-        raise NotImplementedError  # TODO: paginate list_objects_v2
+        return [(o["Key"], o["Size"]) for o in self._objects(prefix)]
 
     def stale(self, prefix: str, older_than_s: int) -> list[str]:
-        raise NotImplementedError  # TODO: list_objects_v2 LastModified
+        cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=older_than_s)
+        return [o["Key"] for o in self._objects(prefix) if o["LastModified"] <= cutoff]
 
     def put(self, local_path: str, key: str) -> None:
         self.s3.upload_file(local_path, self.bucket, key)
@@ -145,10 +167,36 @@ class S3Store:
     def move(self, src: str, dst: str) -> None:
         # S3 has no rename: copy + delete. Not atomic — that is fine, because
         # visibility is decided by the catalog commit, not by the object path.
-        raise NotImplementedError  # TODO
+        self.s3.copy_object(
+            Bucket=self.bucket, Key=dst, CopySource={"Bucket": self.bucket, "Key": src}
+        )
+        self.s3.delete_object(Bucket=self.bucket, Key=src)
 
     def delete(self, keys: list[str]) -> None:
-        raise NotImplementedError  # TODO: delete_objects in batches of 1000
+        for i in range(0, len(keys), 1000):
+            lote = keys[i : i + 1000]
+
+            self.s3.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": k} for k in lote], "Quiet": True},
+            )
+
+
+def read_url(url: str) -> bytes:
+    """Bytes of an s3://bucket/key object."""
+    bucket, _, key = url.removeprefix("s3://").partition("/")
+    return s3_client().get_object(Bucket=bucket, Key=key)["Body"].read()
+
+
+def s3_client(s: Settings = settings):
+    import boto3
+
+    return boto3.client(
+        "s3",
+        endpoint_url=f"http://{s.s3_endpoint}",
+        aws_access_key_id=s.s3_access_key,
+        aws_secret_access_key=s.s3_secret_key,
+    )
 
 
 def make_store(s: Settings) -> ObjectStore:

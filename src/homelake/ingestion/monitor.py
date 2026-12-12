@@ -15,7 +15,7 @@ from homelake.catalog import Catalog
 from homelake.connectors import SourceItem, connector_for
 from homelake.ingestion.pipeline import IngestResult, ingest_item
 from homelake.models import SourceSpec
-from homelake.storage import ObjectStore
+from homelake.storage import ObjectStore, connect
 
 API_INTERVAL_S = 300.0  # APIs change slowly and may rate-limit: do not call them every cycle
 
@@ -94,7 +94,7 @@ class Monitor:
         self.specs: list[SourceSpec] = []
         self.last_poll: dict[str, float] = {}
         self.last_error: dict[str, str] = {}
-        self.con = duckdb.connect()
+        self.con = connect()
 
     def due(self, spec: SourceSpec, now: float) -> bool:
         period = self.api_interval_s if spec.kind == "api" else self.interval_s

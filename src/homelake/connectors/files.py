@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import io
 import os
+import re
 import xml.etree.ElementTree as ET
 
 import duckdb
@@ -13,6 +15,7 @@ import pyarrow as pa
 import pyarrow.orc
 
 from homelake.connectors.base import Connector, SourceItem
+from homelake.storage import read_url, s3_client
 
 
 class _GlobFileConnector(Connector):
@@ -20,11 +23,29 @@ class _GlobFileConnector(Connector):
     extension: str = ""
 
     def discover(self) -> list[SourceItem]:
-        # TODO: s3:// URIs -> use duckdb `glob()` table function or the ObjectStore.
         items = []
-        for path in sorted(glob.glob(self.spec.uri, recursive=True)):
-            st = os.stat(path)
-            items.append(SourceItem(key=path, fingerprint=f"{st.st_mtime_ns}:{st.st_size}"))
+
+        # S3
+        if self.spec.uri.startswith("s3://"):
+            s3 = s3_client()
+            bucket, _, pattern = self.spec.uri.removeprefix("s3://").partition("/")
+            prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+
+            for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+                for o in page.get("Contents", []):
+                    if fnmatch.fnmatchcase(o["Key"], pattern):
+                        items.append(
+                            SourceItem(
+                                key=f"s3://{bucket}/{o['Key']}",
+                                fingerprint=f"{o['ETag']}:{o['Size']}",
+                            )
+                        )
+
+        # LocalStorage
+        else:
+            for path in sorted(glob.glob(self.spec.uri, recursive=True)):
+                st = os.stat(path)
+                items.append(SourceItem(key=path, fingerprint=f"{st.st_mtime_ns}:{st.st_size}"))
         return items
 
     def relation(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> duckdb.DuckDBPyRelation:
@@ -37,6 +58,12 @@ class _GlobFileConnector(Connector):
     def replay(self, con: duckdb.DuckDBPyConnection, store, key: str) -> duckdb.DuckDBPyRelation:
         return self.relation(con, SourceItem(key=store.url(key), fingerprint=""))
 
+    def raw(self, item: SourceItem) -> tuple[str, bytes] | None:
+        """S3 objects have no local file to copy: hand the bytes to the bronze copy."""
+        if item.key.startswith("s3://"):
+            return os.path.basename(item.key), read_url(item.key)
+        return None
+
 
 class _PyFileConnector(_GlobFileConnector):
     """Files read in Python (not by DuckDB). src: local path or file-like."""
@@ -45,7 +72,8 @@ class _PyFileConnector(_GlobFileConnector):
         raise NotImplementedError
 
     def relation(self, con, item):
-        return self._read(con, item.key, os.path.basename(item.key))
+        src = io.BytesIO(read_url(item.key)) if item.key.startswith("s3://") else item.key
+        return self._read(con, src, os.path.basename(item.key))
 
     def replay(self, con, store, key):
         name = os.path.basename(key).split("-", 1)[-1]  # drop the bronze uuid prefix
