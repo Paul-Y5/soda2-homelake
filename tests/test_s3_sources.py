@@ -111,3 +111,32 @@ def test_ingest_keeps_a_bronze_copy_of_s3_items(bucket, catalog, tmp_path):
     ((key, _),) = store.list("bronze/sales")
     assert res.rows == 1 and key.endswith("-a.csv")
     assert store.get_bytes(key) == b"id,amount\n1,1.5\n"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "kind, name, data, options",
+    [("csv", "a.csv", b"id\n1\n2\n", {}), ("xml", "p.xml", XML, {"record_tag": "p"})],
+)
+def test_ingest_downloads_an_s3_item_once(
+    bucket, catalog, tmp_path, monkeypatch, kind, name, data, options
+):
+    from homelake.connectors import files
+
+    bucket(f"in/{name}", data)
+    uri = f"s3://{bucket.name}/in/*"
+    conn = connector_for(SourceSpec(name="s", kind=kind, uri=uri, options=options))
+    (item,) = conn.discover()
+    real_read, reads = files.read_url, []
+
+    def read_once(url):
+        reads.append(url)
+        body = real_read(url)
+        s3_client().delete_object(Bucket=bucket.name, Key=f"in/{name}")  # a 2nd read fails
+        return body
+
+    monkeypatch.setattr(files, "read_url", read_once)
+    store = LocalStore(str(tmp_path / "lake"))
+    res = ingest_item(connect(s3=True), catalog, store, conn, "d", item)
+
+    assert res.rows == 2 and reads == [item.key]

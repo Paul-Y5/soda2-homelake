@@ -7,6 +7,7 @@ _staging/, which GC removes; readers never see them.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -42,7 +43,9 @@ def ingest_item(
 ) -> IngestResult:
     """Ingest one source item as one append commit.
 
-    1. bronze: copy the raw item as-is (provenance; lets us re-ingest later).
+    1. bronze: copy the raw item as-is, then read that copy, not the source: silver
+       always matches its bronze copy, even if the source changes meanwhile. Items
+       without a copy (database tables) are read from the source.
     2. schema: classify incoming vs current schema (diff_schemas + decide).
        QUARANTINE -> hl.quarantine row, nothing committed.
        EVOLVE     -> new schema version (skipped when only the column order changed).
@@ -57,10 +60,37 @@ def ingest_item(
     (compaction) in experiment E3.
     """
     catalog.ensure_dataset(dataset, partition_by)
-    rel = connector.relation(con, item)
-    incoming: Schema = list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
-
     bronze = _bronze_copy(store, connector, dataset, item)
+    try:
+        return _ingest_copy(con, catalog, store, connector, dataset, item, partition_by, bronze)
+    except BaseException as e:
+        # Nothing was committed. GC never touches bronze, so a bad file retried by the
+        # monitor would leave one more copy behind on every poll.
+        if bronze is not None:
+            store.delete([bronze])
+            # Name the source, not the deleted copy (whose uuid changes on every retry,
+            # so the monitor would report the same error again and again).
+            url = store.url(bronze)
+            e.args = tuple(a.replace(url, item.key) if isinstance(a, str) else a for a in e.args)
+        raise
+
+
+def _ingest_copy(
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    connector: Connector,
+    dataset: str,
+    item: SourceItem,
+    partition_by: list[str] | None,
+    bronze: str | None,
+) -> IngestResult:
+    """Steps 2-4 of ingest_item, reading the bronze copy if there is one."""
+    if bronze is not None:
+        rel = connector.replay(con, store, bronze)
+    else:
+        rel = connector.relation(con, item)
+    incoming: Schema = list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
 
     version, current = catalog.current_schema(dataset)
     plan = decide(current, diff_schemas(current, incoming), incoming)
@@ -90,9 +120,16 @@ def _bronze_copy(
 ) -> str | None:
     """Keep what arrived, as-is: files are copied from disk, other items (API
     responses) come from connector.raw(). Returns the bronze key (None: nothing kept).
+
+    Hive folders of the source path (year=2026/) are kept in the key: DuckDB reads
+    them as columns, so dropping them would lose data.
     EXPLORE: snapshot DB tables to bronze too (e.g. COPY TO Parquet), so they can be
     replayed."""
-    prefix = f"{Layer.BRONZE.value}/{dataset}/{uuid.uuid4().hex}-"
+    hive = ""
+    if connector.kind != "api":  # a URL is not a folder path
+        folders = item.key.split("/")[:-1]
+        hive = "".join(f"{d}/" for d in folders if re.fullmatch(r"\w+=.+", d))
+    prefix = f"{Layer.BRONZE.value}/{dataset}/{hive}{uuid.uuid4().hex}-"
     if os.path.isfile(item.key):
         key = prefix + os.path.basename(item.key)
         store.put(item.key, key)
