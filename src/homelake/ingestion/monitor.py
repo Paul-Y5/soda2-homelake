@@ -94,7 +94,7 @@ class Monitor:
         self.specs: list[SourceSpec] = []
         self.last_poll: dict[str, float] = {}
         self.last_error: dict[str, str] = {}
-        self.con = connect()
+        self.con = connect(s3=True)  # long-lived and specs reload: pay httpfs once
 
     def due(self, spec: SourceSpec, now: float) -> bool:
         period = self.api_interval_s if spec.kind == "api" else self.interval_s

@@ -25,7 +25,7 @@ from homelake.compaction.scorer import PartitionStats, score
 from homelake.config import Settings
 from homelake.ingestion.pipeline import MAX_COMMIT_ATTEMPTS, write_files
 from homelake.models import DataFile
-from homelake.storage import ObjectStore, connect
+from homelake.storage import ObjectStore, connect, uses_s3
 
 MB = 1024 * 1024
 
@@ -164,7 +164,7 @@ class Compactor:
         # schema migration. EXPLORE: lazy vs eager (query latency, storage over time).
         version, schema = self.catalog.current_schema(dataset)
         partition_by = self.catalog.partition_by(dataset)
-        con = connect()
+        con = connect(s3=uses_s3(self.store.location))
         inputs = [f for b in bins for f in b]
         outputs: list[DataFile] = []
         try:

@@ -7,6 +7,7 @@ from homelake.storage.store import (
     make_store,
     read_url,
     s3_client,
+    uses_s3,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "make_store",
     "read_url",
     "s3_client",
+    "uses_s3",
 ]

@@ -82,7 +82,7 @@ def test_duckdb_connector_reads_s3_items(bucket):
     bucket("sales/a.csv", b"id,amount\n1,1.5\n2,2.5\n")
     conn = connector_for(SourceSpec(name="s", kind="csv", uri=f"s3://{bucket.name}/sales/*.csv"))
     (item,) = conn.discover()
-    assert conn.relation(connect(), item).fetchall() == [(1, 1.5), (2, 2.5)]
+    assert conn.relation(connect(s3=True), item).fetchall() == [(1, 1.5), (2, 2.5)]
 
 
 def test_python_connector_reads_s3_items(bucket):
@@ -93,7 +93,10 @@ def test_python_connector_reads_s3_items(bucket):
         )
     )
     (item,) = conn.discover()
-    assert sorted(conn.relation(connect(), item).fetchall()) == [("1", "apple"), ("2", "pear")]
+    assert sorted(conn.relation(connect(s3=True), item).fetchall()) == [
+        ("1", "apple"),
+        ("2", "pear"),
+    ]
 
 
 @pytest.mark.integration
@@ -103,7 +106,7 @@ def test_ingest_keeps_a_bronze_copy_of_s3_items(bucket, catalog, tmp_path):
     store = LocalStore(str(tmp_path / "lake"))
     (item,) = conn.discover()
 
-    res = ingest_item(connect(), catalog, store, conn, "sales", item)
+    res = ingest_item(connect(s3=True), catalog, store, conn, "sales", item)
 
     ((key, _),) = store.list("bronze/sales")
     assert res.rows == 1 and key.endswith("-a.csv")
