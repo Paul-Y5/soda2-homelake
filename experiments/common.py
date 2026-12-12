@@ -1,18 +1,21 @@
 """Shared setup for the experiments: own catalog database, throwaway lakes, CSV output.
 
 Experiments never touch the `homelake` catalog: they use the `homelake_exp` database
-(PG_EXP_DSN) and lakes under data/exp/. Set before homelake.config reads PG_DSN.
+(PG_EXP_DSN) and lakes under data/exp/, or with STORE=s3 one homelake-exp-* bucket per
+run. Set before homelake.config reads PG_DSN.
 """
 
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import os
 import shutil
 import statistics
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEV_DSN = os.getenv("PG_DSN", "postgresql://homelake:homelake@localhost:5432/homelake")
@@ -23,12 +26,15 @@ import duckdb
 import psycopg
 
 from homelake.catalog import Catalog
+from homelake.config import settings
 from homelake.models import DataFile
-from homelake.storage import LocalStore
+from homelake.storage import LocalStore, ObjectStore
+from homelake.storage.store import S3Store
 
 ROOT = Path(__file__).resolve().parent.parent
 EXP_DIR = ROOT / "data" / "exp"
 RESULTS = Path(__file__).resolve().parent / "results"
+BUCKET_PREFIX = "homelake-exp-"
 
 # Synthetic smart-home sensor readings: one small file = one ingestion batch.
 EVENTS_SCHEMA = [
@@ -96,12 +102,25 @@ def template(name: str, files: int, rows: int, partitioned: bool) -> tuple[Path,
     return tdir, entries
 
 
-def fresh_lake(cat: Catalog, run: str) -> LocalStore:
-    """Empty lake data/exp/<run>, and the catalog emptied and bound to it."""
-    root = EXP_DIR / run
-    shutil.rmtree(root, ignore_errors=True)
-    root.mkdir(parents=True)
-    store = LocalStore(str(root))
+def empty_bucket(store: S3Store) -> None:
+    """Delete every object, only ever in an experiment bucket (never the real lake)."""
+    if not store.bucket.startswith(BUCKET_PREFIX):
+        raise ValueError(f"refusing to empty bucket {store.bucket!r}: not {BUCKET_PREFIX}*")
+    store.delete([key for key, _ in store.list("")])
+
+
+def fresh_lake(cat: Catalog, run: str) -> ObjectStore:
+    """Empty lake data/exp/<run> (STORE=s3: bucket homelake-exp-<run>), and the catalog
+    emptied and bound to it."""
+    if settings.store == "s3":
+        bucket = BUCKET_PREFIX + run.lower()  # bucket names allow no upper case
+        store = S3Store(dataclasses.replace(settings, s3_bucket=bucket))
+        empty_bucket(store)
+    else:
+        root = EXP_DIR / run
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        store = LocalStore(str(root))
     cat.reset()  # one catalog per run: it binds to one lake
     cat.bind_lake(store.location)
     return store
@@ -109,13 +128,17 @@ def fresh_lake(cat: Catalog, run: str) -> LocalStore:
 
 def load_lake(
     cat: Catalog, run: str, datasets: dict[str, tuple[Path, list[dict]]], batch: int = 100
-) -> LocalStore:
-    """Fresh lake data/exp/<run> (and empty catalog) holding each template, committed `batch` files per
+) -> ObjectStore:
+    """Fresh lake (and empty catalog) holding each template, committed `batch` files per
     append (as a stream of ingestions would)."""
     store = fresh_lake(cat, run)
-    root = Path(store.location)
     for ds, (tdir, entries) in datasets.items():
-        shutil.copytree(tdir / "silver", root / "silver", dirs_exist_ok=True)
+        if isinstance(store, LocalStore):
+            shutil.copytree(tdir / "silver", store.root / "silver", dirs_exist_ok=True)
+        else:
+            keys = [e["path"] for e in entries]
+            with ThreadPoolExecutor(max_workers=10) as pool:  # boto3's connection pool size
+                list(pool.map(store.put, [str(tdir / k) for k in keys], keys))
         partitioned = any(e["partition"] for e in entries)
         cat.ensure_dataset(ds, ["room"] if partitioned else [])
         schema = [c for c in EVENTS_SCHEMA if not (partitioned and c[0] == "room")] + (
@@ -147,8 +170,11 @@ def p(values: list[float], q: float) -> float:
 
 
 def write_csv(name: str, rows: list[dict]) -> Path:
+    """Write results/<name>; with STORE=s3, results/<stem>_s3.csv (local runs are kept)."""
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / name
+    if settings.store == "s3":
+        path = path.with_stem(f"{path.stem}_s3")
     with path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()

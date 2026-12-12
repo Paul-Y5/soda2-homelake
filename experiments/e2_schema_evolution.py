@@ -37,6 +37,7 @@ from homelake.connectors import SourceItem, connector_for
 from homelake.ingestion import ingest_item
 from homelake.models import SourceSpec
 from homelake.query import QueryService
+from homelake.storage import connect, uses_s3
 
 TS = "TIMESTAMP '2026-01-01' + to_minutes(i) AS ts"
 ID, DEV, VAL = "i::BIGINT AS id", "'dev-' || (i % 10) AS device", "(i % 100)::INTEGER AS value"
@@ -90,7 +91,7 @@ def main() -> None:
     spec = SourceSpec("sensor", "parquet", str(src / "*.parquet"))
     conn = connector_for(spec)
     qs = QueryService(cat, store)
-    con = duckdb.connect()
+    con = connect(s3=uses_s3(store.location))
 
     rows, visible, first_snap, first_result = [], 0, None, None
     for n, (step, (expected, cols)) in enumerate(STEPS.items()):

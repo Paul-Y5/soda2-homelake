@@ -18,7 +18,11 @@ Modes:
   leases     HomeLake as built: a session holds a read lease, GC skips its files
   no-leases  ablation: leases disabled, GC trusts retention alone (0 s here)
 
-Writes experiments/results/e4_summary.csv and e4_timeline.csv (one row per query).
+If a thread dies, the run stops and the script fails without writing results: "0 errors"
+means nothing when the appender or the compactor was not running.
+
+Writes experiments/results/e4_summary.csv and e4_timeline.csv (one row per query);
+with STORE=s3, e4_summary_s3.csv and e4_timeline_s3.csv.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from homelake.compaction.gc import collect
 from homelake.config import settings
 from homelake.ingestion.pipeline import _commit_append, write_files
 from homelake.query import QueryService
+from homelake.storage import connect, uses_s3
 
 CHECK = "SELECT count(*), sum(id) FROM events"
 PERIOD_S = 0.2
@@ -53,6 +58,17 @@ class Run:
     compact_errors: int = 0
     files_compacted: int = 0
     gc_deleted: int = 0
+    crashes: list[tuple[str, Exception]] = field(default_factory=list)  # threads that died
+
+
+def guarded(run: Run, fn, *args) -> None:
+    """Thread body: record an unexpected exception and stop the run."""
+    try:
+        fn(*args)
+    except Exception as e:  # noqa: BLE001 - re-raised by one_mode, in the main thread
+        with run.lock:
+            run.crashes.append((fn.__name__, e))
+        run.stop.set()
 
 
 def reader(qs: QueryService, run: Run, t0: float, rid: int, hold_s: float) -> None:
@@ -77,7 +93,7 @@ def reader(qs: QueryService, run: Run, t0: float, rid: int, hold_s: float) -> No
 
 
 def appender(cat, store, run: Run, next_id: int, rows: int) -> None:
-    con = duckdb.connect()
+    con = connect(s3=uses_s3(store.location))
     version, schema = cat.current_schema("events")
     while not run.stop.wait(PERIOD_S):
         rel = con.sql(common.events_select(next_id, rows))
@@ -117,21 +133,28 @@ def one_mode(args, mode: str, tpl) -> tuple[dict, list[dict]]:
     t0 = time.perf_counter()
     threads = [
         threading.Thread(
-            target=reader, args=(QueryService(cat, store), run, t0, i, args.hold_ms / 1000)
+            target=guarded,
+            args=(run, reader, QueryService(cat, store), run, t0, i, args.hold_ms / 1000),
         )
         for i in range(args.readers)
     ]
     threads += [
-        threading.Thread(target=appender, args=(cat, store, run, args.files * args.rows, 50)),
-        threading.Thread(target=compactor, args=(cat, store, run, args.max_mb)),
-        threading.Thread(target=gc, args=(cat, store, run)),
+        threading.Thread(target=guarded, args=(run, fn, cat, store, run, *extra))
+        for fn, *extra in (
+            (appender, args.files * args.rows, 50),
+            (compactor, args.max_mb),
+            (gc,),
+        )
     ]
     for t in threads:
         t.start()
-    time.sleep(args.seconds)
+    run.stop.wait(args.seconds)  # returns early if a thread dies
     run.stop.set()
     for t in threads:
         t.join()
+    if run.crashes:
+        names = ", ".join(name for name, _ in run.crashes)
+        raise RuntimeError(f"{mode}: thread died: {names}") from run.crashes[0][1]
 
     for q in run.queries:  # a count no commit produced = a state that never existed
         if not q["error"] and q["rows"] not in run.counts:
