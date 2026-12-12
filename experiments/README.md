@@ -37,6 +37,16 @@ uv run python experiments/e3_small_files.py              # ~10k files: sweep + p
 uv run python experiments/e4_consistency.py              # 30 s with leases, 30 s without
 ```
 
+With `STORE=s3` the lakes live in RustFS instead of `data/exp/`, one bucket per run
+(`homelake-exp-e3-64mb`...), emptied at the start of the next run with the same name. Only
+`homelake-exp-*` buckets are ever emptied. Results get an `_s3` suffix (`e3_sweep_s3.csv`),
+so they sit next to the local ones:
+
+```bash
+STORE=s3 uv run python experiments/e3_small_files.py --files 1000
+STORE=s3 uv run python experiments/e4_consistency.py
+```
+
 - **E1 formats:** a smart home with one source per format (readings JSON, devices CSV,
   tariffs Parquet, owners PostgreSQL, rooms Excel, alerts XML, maintenance Avro,
   firmware ORC, manuals PDF) and one query joining all nine, run federated (read in
@@ -59,6 +69,7 @@ uv run python experiments/e4_consistency.py              # 30 s with leases, 30 
 - **E4:** reader threads, an appender, the compactor and GC (retention 0) run at the same
   time. A result is valid only if it is a state some commit produced, and both reads in
   one session agree. The `no-leases` mode disables read leases to show what they prevent.
+  If any thread dies, the run fails and writes no results.
 
 Figures for the report (PNG 300 dpi + PDF) from the CSVs:
 

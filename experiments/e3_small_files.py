@@ -11,7 +11,8 @@ Parts:
           one compaction cycle with a budget for half of the input: which one gets
           compacted, and what it does to the latency of the queries that matter
 
-Writes experiments/results/e3_sweep.csv and e3_policy.csv.
+Writes experiments/results/e3_sweep.csv and e3_policy.csv; with STORE=s3,
+e3_sweep_s3.csv and e3_policy_s3.csv.
 """
 
 from __future__ import annotations

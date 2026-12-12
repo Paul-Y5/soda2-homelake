@@ -49,6 +49,7 @@ from homelake.connectors import connector_for
 from homelake.ingestion import ingest_item
 from homelake.models import SourceSpec
 from homelake.query import QueryService
+from homelake.storage import connect, uses_s3
 
 sys.path.insert(0, str(common.ROOT / "tests"))
 from test_connectors import minimal_pdf  # tests/ is not a package
@@ -174,7 +175,7 @@ def specs(src: Path, names: list[str], mode: str) -> list[SourceSpec]:
 
 def ingest(cat, store, specs_: list[SourceSpec]) -> float:
     """Ingest every item of every source; seconds taken."""
-    con = duckdb.connect()
+    con = connect(s3=uses_s3(store.location))
     t0 = time.perf_counter()
     for spec in specs_:
         conn = connector_for(spec)
