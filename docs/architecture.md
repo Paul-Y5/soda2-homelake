@@ -1,63 +1,71 @@
 # Architecture
 
-> **Status:** proposal (2026-11-25), scope cut on 2026-12-04. Catalog implemented (PR #1); the rest in progress.
+> **Status:** implemented (2026-12-13). The web Studio is still a scaffold; DuckLake comparison is future work.
 
 ## Goal
 
-A small lakehouse where **DuckDB** runs unified SQL over immutable **Parquet** files in **RustFS** (S3), with a local folder as fallback. A **PostgreSQL** catalog acts as the transaction log. We build the three core mechanisms ourselves:
+A small lakehouse where **DuckDB** runs unified SQL over immutable **Parquet** files, stored in a local folder or in **RustFS** (S3). A **PostgreSQL** catalog acts as the transaction log. We build the core mechanisms ourselves:
 
-1. **Schema evolution:** detect schema changes and adapt ingestion and queries.
-2. **Small-file compaction:** a background middleware that merges small files into optimally sized Parquet files.
-3. **Snapshot isolation:** compaction never disrupts active queries.
+1. **Unified SQL:** ingested datasets, federated sources and the catalog in one query.
+2. **Schema evolution:** detect schema changes and adapt ingestion and queries.
+3. **Small-file compaction:** a background middleware that merges small files into optimally sized Parquet files.
+4. **Snapshot isolation:** compaction never disrupts active queries.
 
-DuckLake / Delta are compared **qualitatively** in the report. A measured DuckLake comparison on E3 is possible if time.
+DuckLake / Delta / Iceberg are compared **qualitatively** in the report.
 
 ![HomeLake architecture](architecture.svg)
 
-Source: [`architecture.drawio`](architecture.drawio). The diagram shows the full design; the source Monitor is future work.
+Source: [`architecture.drawio`](architecture.drawio) (export PNG/SVG with draw.io after editing).
 
 ## Components
 
 | Component | Role |
 |---|---|
-| **Storage (RustFS; local folder fallback)** | Immutable Parquet files named by UUID, laid out as `{bronze\|silver\|gold}/{dataset}/{partition}/`. Files are never overwritten. |
-| **Catalog (PostgreSQL)** | Datasets, sources, schema versions, snapshots, the files in each snapshot, and read leases. Commits are atomic SQL transactions. |
-| **Connectors + ingestion** | One connector per format (`discover()`, `read()`), mostly using DuckDB readers. Flow: raw → `bronze/` → Parquet in staging → commit. Data becomes visible only on commit. Bronze keeps each item in its original format; silver is derived from it and can be regenerated (`homelake rebuild`), so the native data is never lost. |
+| **Storage** | Local folder (default) or RustFS (`STORE=s3`). Immutable files named by UUID under `{bronze\|silver\|gold}/{dataset}/{partition}/`; never overwritten. |
+| **Catalog (PostgreSQL, schema `hl`)** | Sources and seen items, datasets (with layer), schema versions, snapshots, data files (added/removed snapshot), quarantine, read leases, per-partition read counts, and the lake location it is bound to. Commits are atomic SQL transactions with a compare-and-swap on the base snapshot. |
+| **Connectors** | One per kind (`discover()`, `read()`): CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, PDF and REST APIs use small Python adapters. Each source is `ingest` (copied, versioned) or `federate` (read in place on every query). |
+| **Ingestion pipeline** | Copy the raw item to `bronze/` → read it back from bronze → Schema Inspector → typed Parquet in staging → commit. Data becomes visible only on commit. Each silver row carries its ingestion id (`_hl_ingest_id`, hidden from queries), so its origin survives compaction. `homelake rebuild` regenerates silver from bronze. |
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
-| **Monitor** *(future work)* | Polls sources for new or changed files and schemas, then triggers ingestion. In the core scope ingestion is triggered manually with `homelake ingest`. |
-| **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. |
-| **Compactor** | Background daemon (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`, fed by every query) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite to staging → commit a new snapshot → garbage-collect later. |
+| **Monitor** | `homelake monitor` polls ingest sources (files every 10 s, APIs every 300 s) and ingests new or changed items, using the fingerprints stored in the catalog. |
+| **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. Federated sources are attached in place; `hl.*` exposes the catalog read-only. Only what the query references is prepared. Time travel: `--as-of ds=42` or `FROM ds AS OF 42`. |
+| **Gold** | `homelake gold NAME "SQL"` runs a query through the Query Service and materializes the result as one Parquet file in `gold/`. Each refresh is one snapshot whose summary records the SQL and the input snapshots, so stale gold tables can be detected (`--stale`). |
+| **Compactor** | Background middleware (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`, fed by every query) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite to staging → commit a new snapshot. Gold is skipped. |
+| **GC** | Deletes files removed by a commit once no read lease references them and the retention has passed, plus orphan files no commit references. Bronze is never deleted. |
+| **CLI / Studio** | `homelake …` drives every step. The Streamlit Studio (`homelake studio`) is a scaffold. |
 
 ## Schema evolution
 
 | Change | Policy |
 |---|---|
 | Add column / widen type / reorder | Compatible: new schema version; old files read with `union_by_name` + casts |
+| Drop column | Compatible: the column is kept (nullable) so old queries still work |
 | Rename | Treated as drop + add (rename detection is future work) |
-| Drop column | Kept as a nullable column and flagged |
-| Incompatible type | Breaking: the file is quarantined and not committed |
+| Narrower or incompatible type, typed → text | Breaking: the item is quarantined (`hl.quarantine`) and not committed |
 
 Old files are reconciled **lazily** at query time. Compaction rewrites them to the latest schema, so compaction also acts as migration.
 
 ## Compaction without disrupting queries
 
 1. Write the new files to staging.
-2. Commit in one transaction: new snapshot = old files − inputs + outputs (optimistic check against the base snapshot).
+2. Commit in one transaction: new snapshot = old files − inputs + outputs (optimistic check against the base snapshot; on conflict the cycle gives up and the next one retries).
 3. Tombstone the inputs. They are deleted only when no read lease references them and the retention period has passed.
 
 **Guarantee:** every query reads one complete snapshot, and no file it is reading is ever deleted.
 
 ## Experiments
 
-| Requirement | Evidence |
+See [`experiments/README.md`](../experiments/README.md).
+
+| Requirement | Experiment |
 |---|---|
-| Unified SQL | Join across CSV + JSON + Parquet + PostgreSQL |
-| Schema evolution | Inject each change class; queries keep working |
-| Compaction | 10k small files before vs after: file count and latency; target-size sweep |
-| Consistency | Query loop during compaction: 0 errors, identical results |
+| Unified SQL | E1: one query over 9 formats; federated vs ingested latency as data grows |
+| Schema evolution | E2: inject each change class; queries keep working, breaking ones quarantined |
+| Compaction | E3: ~10k small files before vs after; target-size sweep; workload-aware vs baseline policy |
+| Consistency | E4: readers, appender, compactor and GC concurrently: 0 errors, every result a committed state |
 
 ## Decisions
 
-- **Formats:** all formats in the brief are covered by thin connectors. CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, API and PDF use small Python adapters. PDF is read as one row per page; table extraction is future work.
-- **GC:** by read leases plus a retention period (`homelake gc`); also removes orphan files no commit references. Not compared experimentally.
-- **Storage:** RustFS. First task: a spike to confirm DuckDB `httpfs` works with it (globbing, multipart writes). If it fails, fall back to a local folder and keep S3 as a read-only source.
+- **Formats:** every format in the brief has a thin connector. PDF is read as one row per page; table extraction is future work.
+- **Storage:** RustFS (MinIO's open-source edition is archived). Only the S3 API is used; DuckDB `httpfs` is loaded only when the lake or a source is on S3.
+- **Bronze first:** silver is always derived from the bronze copy, never from the source, so the two cannot diverge and silver can be rebuilt.
+- **Gold is a full refresh:** each build recomputes the whole result; incremental refresh and dependency ordering are future work.
