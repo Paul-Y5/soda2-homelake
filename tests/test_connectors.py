@@ -10,7 +10,7 @@ import pytest
 
 from homelake.connectors import connector_for
 from homelake.ingestion import ingest_item, rebuild
-from homelake.models import SourceSpec
+from homelake.models import INGEST_ID, SourceSpec
 from homelake.storage import LocalStore
 
 XML = b"""<?xml version="1.0"?>
@@ -143,5 +143,6 @@ def test_rebuild_from_bronze_matches_ingest(kind, catalog, tmp_path):
     res = rebuild(duckdb.connect(), catalog, store, "products")
 
     paths = [f"'{store.url(f.path)}'" for f in catalog.snapshot("products").files]
-    got = sorted(duckdb.sql(f"SELECT * FROM read_parquet([{', '.join(paths)}])").fetchall())
+    silver = f"read_parquet([{', '.join(paths)}])"
+    got = sorted(duckdb.sql(f"SELECT * EXCLUDE ({INGEST_ID}) FROM {silver}").fetchall())
     assert res.rows == len(expected) and got == expected

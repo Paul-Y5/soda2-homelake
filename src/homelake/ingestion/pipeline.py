@@ -15,7 +15,7 @@ import duckdb
 
 from homelake.catalog import Catalog, CommitConflict
 from homelake.connectors import Connector, SourceItem, connector_for
-from homelake.models import DataFile, Layer, Schema, SourceSpec
+from homelake.models import INGEST_ID, DataFile, Layer, Schema, SourceSpec
 from homelake.schema import decide, diff_schemas
 from homelake.schema.policy import Decision
 from homelake.storage import ObjectStore
@@ -50,7 +50,9 @@ def ingest_item(
        QUARANTINE -> hl.quarantine row, nothing committed.
        EVOLVE     -> new schema version (skipped when only the column order changed).
     3. write: one Parquet file per partition value to _staging/, columns cast to the
-       current schema types, then moved to silver/.
+       current schema types, then moved to silver/. Each row also gets this ingestion's
+       id in the hidden INGEST_ID column, so its origin survives compaction. Not the
+       snapshot id: that is only known at commit, after the file is written.
     4. commit: catalog.commit(..., "append"); on CommitConflict retry on top of the new
        snapshot. An append removes nothing, so it cannot really conflict; the file's
        schema_version stays valid because versions are only ever added.
@@ -91,6 +93,8 @@ def _ingest_copy(
     else:
         rel = connector.relation(con, item)
     incoming: Schema = list(zip(rel.columns, [str(t) for t in rel.types], strict=True))
+    if any(c.lower() == INGEST_ID for c in rel.columns):  # DuckDB names ignore case
+        raise ValueError(f"{item.key}: column name {INGEST_ID} is reserved by HomeLake")
 
     version, current = catalog.current_schema(dataset)
     plan = decide(current, diff_schemas(current, incoming), incoming)
@@ -103,12 +107,23 @@ def _ingest_copy(
         version = catalog.add_schema_version(dataset, plan.merged, plan.changes)
         decision = Decision.EVOLVE
 
-    files = write_files(con, store, dataset, rel, dict(plan.merged), partition_by or [], version)
+    ingest_id = uuid.uuid4().hex
+    files = write_files(
+        con, store, dataset, rel, dict(plan.merged), partition_by or [], version, ingest_id
+    )
     try:
         # Provenance: `homelake rebuild` replays the bronze copy with this connector.
         spec = connector.spec
-        source = {"source": spec.name, "kind": spec.kind, "options": spec.options}
-        snapshot_id = _commit_append(catalog, dataset, files, {**source, "bronze": bronze})
+        summary = {
+            "source": spec.name,
+            "kind": spec.kind,
+            "options": spec.options,
+            "bronze": bronze,
+            "ingest_id": ingest_id,
+            "item": item.key,
+            "fingerprint": item.fingerprint,
+        }
+        snapshot_id = _commit_append(catalog, dataset, files, summary)
     except BaseException:
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
@@ -149,13 +164,24 @@ def write_files(
     types: dict[str, str],
     partition_by: list[str],
     version: int,
+    ingest_id: str | None = None,
 ) -> list[DataFile]:
+    """One Parquet file per partition value, moved to silver/ but not committed.
+
+    `ingest_id` fills the INGEST_ID column. Without it (compaction) the column is copied
+    from `rel` if present; rows of files written before it existed are NULL.
+    """
     # Cast to the current schema types: a narrower incoming type (BIGINT for a
     # DOUBLE column) is written as the wider one, so files agree on types. Columns
     # follow the schema order, not the source's: union_by_name takes its column
     # order from whichever file it reads first.
     cols = [c for c in types if c in rel.columns]
-    rel = rel.project(", ".join(f'CAST("{c}" AS {types[c]}) AS "{c}"' for c in cols))
+    exprs = [f'CAST("{c}" AS {types[c]}) AS "{c}"' for c in cols]
+    if ingest_id is not None:
+        exprs.append(f"'{ingest_id}' AS {INGEST_ID}")
+    elif INGEST_ID in rel.columns:
+        exprs.append(INGEST_ID)
+    rel = rel.project(", ".join(exprs))
     parts = rel.select(*partition_by).distinct().fetchall() if partition_by else [()]
 
     files: list[DataFile] = []
@@ -214,6 +240,9 @@ def rebuild(
     that replaces all live files. Readers pinned to an older snapshot are unaffected;
     history and schema versions are kept. Quarantined items were never appended, so
     they stay out. Works even when the silver files are gone (lake partly lost).
+
+    Rows keep the id of their original ingestion. Appends from before ingest ids get
+    'snapshot:<id>', so their rows gain an origin too.
     """
     base = catalog.current_snapshot_id(dataset)
     log = catalog.ingest_log(dataset)
@@ -238,10 +267,13 @@ def rebuild(
     old = catalog.snapshot(dataset, base).files
     files: list[DataFile] = []
     try:
-        for _, s in log:
+        for snap, s in log:
             spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
             rel = connector_for(spec).replay(con, store, s["bronze"])
-            files += write_files(con, store, dataset, rel, dict(schema), partition_by, version)
+            ingest_id = s.get("ingest_id") or f"snapshot:{snap}"
+            files += write_files(
+                con, store, dataset, rel, dict(schema), partition_by, version, ingest_id
+            )
         snapshot_id = catalog.commit(
             dataset,
             base,

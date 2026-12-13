@@ -8,6 +8,11 @@ from enum import Enum
 # A schema is an ordered list of (column name, DuckDB type), e.g. [("id", "BIGINT")].
 Schema = list[tuple[str, str]]
 
+# Hidden column of every silver file: the ingestion each row came from. Its value is the
+# `ingest_id` in that append's hl.snapshots summary. Never part of a registered schema,
+# so the query views do not show it.
+INGEST_ID = "_hl_ingest_id"
+
 
 class Layer(str, Enum):
     """Medallion layers, used as the top-level storage prefix."""

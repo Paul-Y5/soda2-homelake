@@ -9,7 +9,7 @@ import pytest
 
 from homelake.connectors import adapters, connector_for
 from homelake.ingestion import ingest_item, rebuild
-from homelake.models import SourceSpec
+from homelake.models import INGEST_ID, SourceSpec
 from homelake.storage import LocalStore
 
 OPEN_METEO = {  # column-wise under "hourly", volatile + scalar fields around it
@@ -116,7 +116,9 @@ def test_rebuild_replays_the_api_response(catalog, tmp_path, serve):
     res = rebuild(duckdb.connect(), catalog, store, "weather")
 
     ((path,),) = [(f.path,) for f in catalog.snapshot("weather").files]
-    got = duckdb.sql(f"SELECT * FROM '{store.url(path)}' ORDER BY time").fetchall()
+    got = duckdb.sql(
+        f"SELECT * EXCLUDE ({INGEST_ID}) FROM '{store.url(path)}' ORDER BY time"
+    ).fetchall()
     assert res.rows == 2 and got == [
         (dt.datetime(2026, 12, 6, 0), 9.5),
         (dt.datetime(2026, 12, 6, 1), 9.1),
