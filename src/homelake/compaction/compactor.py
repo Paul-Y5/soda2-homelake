@@ -81,6 +81,8 @@ class Compactor:
         commit per dataset. A failure in one dataset does not stop the others.
         """
         names = self.catalog.datasets() if datasets is None else datasets
+        # Gold is rewritten whole by every refresh: one file, nothing to merge.
+        names = [ds for ds in names if self.catalog.layer(ds) != "gold"]
         bases = {ds: self.catalog.current_snapshot_id(ds) for ds in names}
         bins = [b for ds in names for b in self.plan(ds, bases[ds])]
         chosen = self.throttle(bins)

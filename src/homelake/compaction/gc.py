@@ -47,7 +47,7 @@ def collect(
     if orphan_age_s is None:
         orphan_age_s = max(retention_s, ORPHAN_MIN_AGE_S)
     known = catalog.known_paths()
-    for prefix in ("_staging/", f"{Layer.SILVER.value}/"):
+    for prefix in ("_staging/", f"{Layer.SILVER.value}/", f"{Layer.GOLD.value}/"):
         res.orphans += [k for k in store.stale(prefix, orphan_age_s) if k not in known]
     if not dry_run:
         # Delete, then record: a crash in between only means deleting again next time.
