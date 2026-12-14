@@ -12,6 +12,7 @@ can be driven step by step from a terminal during the presentation.
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
+    homelake why DATASET "COND"   where matching rows came from (silver, bronze, source)
     homelake rebuild DATASET      regenerate silver from the bronze copies (gold: re-run its SQL)
     homelake gold [NAME [SQL]]    list gold datasets, build NAME from SQL, or refresh NAME
     homelake gold --stale         refresh the gold datasets whose inputs changed
@@ -45,7 +46,7 @@ from homelake.platform.sources import (
     parse_option,
     remove_source,
 )
-from homelake.query import QueryService, gold
+from homelake.query import QueryService, gold, lineage
 from homelake.query.service import referenced_names
 from homelake.storage import LocalStore, ObjectStore, connect, make_store, uses_s3
 
@@ -118,6 +119,11 @@ def main(argv: list[str] | None = None) -> int:
         "--as-of", action="append", default=[], metavar="DATASET=SNAPSHOT"
     )
     sub.add_parser("history").add_argument("dataset")
+    w = sub.add_parser("why", help="where the rows matching CONDITION came from")
+    w.add_argument("dataset")
+    w.add_argument("condition", help='SQL condition, e.g. "id = 42"')
+    w.add_argument("--as-of", type=int, default=None, metavar="SNAPSHOT")
+    w.add_argument("--limit", type=int, default=10, metavar="N")
     sub.add_parser("rebuild").add_argument("dataset")
     g = sub.add_parser("gold", help="curated datasets materialized from SQL")
     g.add_argument("name", nargs="?", help="omit to list gold datasets")
@@ -326,6 +332,48 @@ def cmd_history(args) -> int:
     return 0
 
 
+def cmd_why(args) -> int:
+    catalog, store = _open()
+    try:
+        federated = [s.dataset for s in load_sources(args.config) if s.mode == "federate"]
+    except FileNotFoundError:
+        federated = []
+    res = lineage.why(
+        catalog, store, args.dataset, args.condition, args.as_of, args.limit, federated
+    )
+    if not res.origins:
+        print(f"{args.dataset}: no row matches {args.condition} at snapshot {res.snapshot_id}")
+        return 1
+    for i, o in enumerate(res.origins):
+        if i:
+            print()
+        _print_origin(args.dataset, o)
+    if res.more:
+        print(f"\n(first {args.limit} rows of snapshot {res.snapshot_id}; use --limit for more)")
+    return 0
+
+
+def _print_origin(dataset: str, o: lineage.Origin) -> None:
+    print("  ".join(f"{k}={v}" for k, v in o.row.items()))
+    print(f"  silver    {o.file}")
+    print(f"  written   snapshot {o.written} ({o.written_op})")
+    if o.ingested is None:
+        print(
+            "  origin    not recorded (written before ingest ids, then compacted); "
+            f"`homelake rebuild {dataset}` adds it"
+        )
+        return
+    print(
+        f"  ingested  snapshot {o.ingested} (append), {o.ingested_at.astimezone():%Y-%m-%d %H:%M}"
+    )
+    if o.bronze:
+        print(f"  bronze    {o.bronze}")
+    else:
+        print("  bronze    none: database source, rows were read from the live table")
+    item = o.item or "original item not recorded (ingested before ingest ids)"
+    print(f"  source    {o.source} ({o.kind})  {item}")
+
+
 def cmd_rebuild(args) -> int:
     catalog, store = _open()
     if catalog.layer(args.dataset) == "gold":
@@ -445,6 +493,7 @@ COMMANDS = {
     "sql": cmd_sql,
     "shell": cmd_shell,
     "history": cmd_history,
+    "why": cmd_why,
     "rebuild": cmd_rebuild,
     "monitor": cmd_monitor,
     "source": cmd_source,

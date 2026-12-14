@@ -2,10 +2,12 @@
 
 import dataclasses
 import shutil
+from datetime import datetime
 
 import pytest
 
 from homelake.platform import cli
+from homelake.query.lineage import Origin
 
 
 def test_parse_as_of():
@@ -131,6 +133,48 @@ def lake_cli(catalog, tmp_path, monkeypatch):
         return cli.main(["--config", str(cfg), *a])
 
     return run, use_lake
+
+
+@pytest.mark.integration
+def test_why(lake_cli, tmp_path, capsys):
+    run, use_lake = lake_cli
+    use_lake("lake")
+    assert run("ingest") == 0
+    capsys.readouterr()
+
+    assert run("why", "s", "id = 1") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("id=1\n  silver    silver/s/")
+    assert "written   snapshot 1 (append)" in out
+    assert "ingested  snapshot 1 (append), " in out
+    assert "bronze    bronze/s/" in out
+    assert f"source    s (csv)  {tmp_path}/raw/a.csv" in out
+
+    assert run("why", "s", "id = 2") == 1
+    assert "no row matches id = 2 at snapshot 1" in capsys.readouterr().out
+    assert run("why", "s", "nope = 1") == 1
+    assert "error:" in capsys.readouterr().err
+    assert run("why", "s", "true", "--as-of", "5") == 1
+    assert "snapshot 5 does not exist" in capsys.readouterr().err
+
+
+def test_why_messages_without_origin_or_bronze(capsys):
+    o = Origin(
+        row={"id": 1}, file="silver/x/f.parquet", written=2, written_op="compact", ingest_id=None
+    )
+    cli._print_origin("x", o)
+    assert (
+        "not recorded (written before ingest ids, then compacted); `homelake rebuild x` adds it"
+        in (capsys.readouterr().out)
+    )
+    o.ingest_id, o.ingested = "abc", 1
+    o.ingested_at = datetime(2026, 12, 13, 15, 4)
+    o.source, o.kind = "crm", "postgres"
+    cli._print_origin("x", o)
+    out = capsys.readouterr().out
+    assert "ingested  snapshot 1 (append), 2026-12-13 15:04" in out
+    assert "bronze    none: database source" in out
+    assert "original item not recorded" in out
 
 
 def test_catalog_refuses_another_lake(lake_cli, capsys):

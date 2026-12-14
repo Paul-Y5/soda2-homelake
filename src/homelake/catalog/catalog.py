@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
@@ -380,6 +381,26 @@ class Catalog:
             )
             row = cur.fetchone()
             return row[0] if row else None
+
+    def snapshot_log(self, dataset: str) -> dict[int, tuple[str, dict, datetime]]:
+        """snapshot_id -> (operation, summary, created_at) of every snapshot."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT s.snapshot_id, s.operation, s.summary, s.created_at FROM hl.snapshots s "
+                "JOIN hl.datasets d USING (dataset_id) WHERE d.name = %s",
+                (dataset,),
+            )
+            return {sid: (op, summary, at) for sid, op, summary, at in cur.fetchall()}
+
+    def added_in(self, dataset: str, paths: list[str]) -> dict[str, int]:
+        """path -> snapshot that wrote the file."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT f.path, f.added_snapshot FROM hl.data_files f "
+                "JOIN hl.datasets d USING (dataset_id) WHERE d.name = %s AND f.path = ANY(%s)",
+                (dataset, paths),
+            )
+            return dict(cur.fetchall())
 
     def partition_by(self, dataset: str) -> list[str]:
         with self._tx() as cur:

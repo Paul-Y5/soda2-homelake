@@ -12,6 +12,7 @@ from homelake.connectors import SourceItem, connector_for
 from homelake.ingestion import ingest_item, pipeline, rebuild
 from homelake.models import INGEST_ID, DataFile, SourceSpec
 from homelake.query import QueryService
+from homelake.query.lineage import why
 from homelake.storage import LocalStore
 
 MB = 1024 * 1024
@@ -277,3 +278,95 @@ def test_files_from_before_ingest_ids(lake, monkeypatch):
 
     rebuild(duckdb.connect(), catalog, store, "ev")
     assert origins(catalog, store) == {1: "snapshot:1", 2: new_id}
+
+
+@pytest.mark.integration
+def test_why_follows_a_row_through_compaction(lake):
+    ingest, _, catalog, store = lake
+    for i in range(3):
+        ingest(f"a{i}.csv", f"id\n{i}\n")
+    before = why(catalog, store, "ev", "id = 1").origins
+    assert len(before) == 1
+    o = before[0]
+    assert o.row == {"id": 1}
+    assert (o.written, o.written_op, o.ingested) == (2, "append", 2)
+    assert (o.source, o.kind) == ("src", "csv")
+    assert o.item.endswith("a1.csv") and o.bronze.startswith("bronze/ev/")
+
+    compactor(catalog, store).compact("ev")
+    (after,) = why(catalog, store, "ev", "id = 1").origins
+    assert (after.written, after.written_op) == (4, "compact")
+    assert after.file != o.file
+    assert (after.ingest_id, after.ingested, after.bronze, after.item) == (
+        o.ingest_id,
+        o.ingested,
+        o.bronze,
+        o.item,
+    )
+    (old,) = why(catalog, store, "ev", "id = 1", as_of=3).origins
+    assert (old.file, old.written) == (o.file, 2)
+    assert o.file in catalog.gc_candidates(0)  # the lease of the read was released
+
+
+@pytest.mark.integration
+def test_why_limit_and_no_match(lake):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id\n1\n2\n3\n")
+    res = why(catalog, store, "ev", "id > 1", limit=1)
+    assert len(res.origins) == 1 and res.more
+    assert why(catalog, store, "ev", "id > 1").more is False
+    assert why(catalog, store, "ev", "id = 99").origins == []
+    with pytest.raises(ValueError, match="federated"):
+        why(catalog, store, "crm", "true", federated=["crm"])
+    with pytest.raises(ValueError, match="unknown dataset"):
+        why(catalog, store, "nope", "true")
+
+
+@pytest.mark.integration
+def test_why_rows_from_before_ingest_ids(lake, monkeypatch):
+    """The append that wrote the file is the origin; compaction loses it, rebuild
+    restores it, without the original item."""
+    ingest, _, catalog, store = lake
+    real_write, real_commit = pipeline.write_files, pipeline._commit_append
+    with monkeypatch.context() as m:
+        m.setattr(pipeline, "write_files", lambda *a: real_write(*a[:7]))
+        new = {"ingest_id", "item", "fingerprint"}
+        m.setattr(
+            pipeline,
+            "_commit_append",
+            lambda c, d, f, s: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}),
+        )
+        ingest("old.csv", "id\n1\n")
+
+    (o,) = why(catalog, store, "ev", "id = 1").origins
+    assert (o.ingest_id, o.ingested, o.written_op, o.item) == (None, 1, "append", None)
+    assert o.bronze.startswith("bronze/ev/")
+
+    ingest("new.csv", "id\n2\n")
+    compactor(catalog, store).compact("ev")
+    (o,) = why(catalog, store, "ev", "id = 1").origins
+    assert (o.ingest_id, o.ingested, o.written_op) == (None, None, "compact")
+
+    rebuild(duckdb.connect(), catalog, store, "ev")
+    (o,) = why(catalog, store, "ev", "id = 1").origins
+    assert (o.ingest_id, o.ingested, o.written_op, o.item) == ("snapshot:1", 1, "rebuild", None)
+    assert o.bronze.startswith("bronze/ev/")
+
+
+@pytest.mark.integration
+def test_why_database_source_has_no_bronze(catalog, tmp_path):
+    import psycopg
+
+    with psycopg.connect(settings.pg_dsn, autocommit=True) as pg:
+        pg.execute("DROP TABLE IF EXISTS public.why_orders")
+        pg.execute("CREATE TABLE public.why_orders AS SELECT 7 AS id")
+    store = LocalStore(str(tmp_path / "lake"))
+    spec = SourceSpec(
+        name="crm", kind="postgres", uri=settings.pg_dsn, options={"tables": ["public.why_orders"]}
+    )
+    item = SourceItem(key="public.why_orders", fingerprint="")
+    ingest_item(duckdb.connect(), catalog, store, connector_for(spec), "orders", item)
+
+    (o,) = why(catalog, store, "orders", "id = 7").origins
+    assert o.ingested == 1 and o.bronze is None
+    assert (o.source, o.kind, o.item) == ("crm", "postgres", "public.why_orders")
