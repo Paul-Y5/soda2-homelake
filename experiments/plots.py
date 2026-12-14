@@ -170,6 +170,50 @@ def e3_sweep() -> None:
     save(fig, "e3_sweep")
 
 
+def e3_local_vs_s3() -> None:
+    """Full scan on the small files and after compaction, local folder vs S3 (RustFS)."""
+    stores = {"local folder": read("e3_sweep.csv"), "S3 (RustFS)": read("e3_sweep_s3.csv")}
+    small, merged = [], []
+    for rows in stores.values():
+        by = {r["target_mb"]: r for r in rows}
+        small.append(float(by["none"]["scan_ms"]))
+        merged.append(float(by["128MB"]["scan_ms"]))
+    first = next(iter(stores.values()))
+    n_small = first[0]["files_after"]
+    n_merged = {r["target_mb"]: r for r in first}["128MB"]["files_after"]
+    x = range(len(stores))
+    w = 0.38
+    fig, ax = plt.subplots(figsize=(5, 3))
+    b1 = ax.bar(
+        [i - w / 2 for i in x], small, w - 0.02, color=ORANGE, label=f"{n_small} small files"
+    )
+    b2 = ax.bar(
+        [i + w / 2 for i in x],
+        merged,
+        w - 0.02,
+        color=BLUE,
+        label=f"{n_merged} files after compaction",
+    )
+    bar_labels(ax, b1)
+    bar_labels(ax, b2)
+    for i, (s, m) in enumerate(zip(small, merged, strict=True)):
+        ax.annotate(
+            f"{s / m:.0f}× faster",
+            (i, max(s, m)),
+            xytext=(0, 14),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7,
+            color=MUTED,
+        )
+    ax.set_xticks(list(x), list(stores))
+    ax.set_ylim(0, max(small) * 1.25)
+    ax.set_ylabel("full scan, median (ms), end to end")
+    ax.set_title("E3: compaction on a local folder and on S3")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2)
+    save(fig, "e3_local_vs_s3")
+
+
 def e3_policy() -> None:
     """One throttled cycle: latency of the queried dataset under each policy."""
     rows = read("e3_policy.csv")
@@ -254,6 +298,7 @@ def main() -> None:
         ("e1_scale.csv", e1_scale),
         ("e3_sweep.csv", e3_before_after),
         ("e3_sweep.csv", e3_sweep),
+        ("e3_sweep_s3.csv", e3_local_vs_s3),
         ("e3_policy.csv", e3_policy),
         ("e4_timeline.csv", e4_timeline),
     ]:

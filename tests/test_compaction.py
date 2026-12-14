@@ -370,3 +370,32 @@ def test_why_database_source_has_no_bronze(catalog, tmp_path):
     (o,) = why(catalog, store, "orders", "id = 7").origins
     assert o.ingested == 1 and o.bronze is None
     assert (o.source, o.kind, o.item) == ("crm", "postgres", "public.why_orders")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reader", ["session", "why"])
+def test_compaction_and_gc_right_after_the_file_list_is_read(lake, monkeypatch, reader):
+    """The lease must exist before the file list is read: a compaction and a GC with
+    retention 0 in between must not delete the files the reader is about to open."""
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id\n1\n")
+    ingest("b.csv", "id\n2\n")
+    real, raced = catalog.snapshot, []
+
+    def racing(ds, snapshot_id=None):
+        snap = real(ds, snapshot_id)
+        if not raced:
+            raced.append(True)  # compact() reads snapshots too
+            assert compactor(catalog, store).compact("ev").snapshot_id == 3
+            assert collect(catalog, store, 0).tombstoned == []  # leased: kept
+        return snap
+
+    monkeypatch.setattr(catalog, "snapshot", racing)
+    if reader == "session":
+        qs = QueryService(catalog, store, [])
+        with qs.session(only={"ev"}) as con:
+            assert con.sql("SELECT count(*) FROM ev").fetchall() == [(2,)]
+        assert qs.skipped == {}
+    else:
+        assert len(why(catalog, store, "ev", "true").origins) == 2
+    assert raced and len(collect(catalog, store, 0).tombstoned) == 2  # released: now they go

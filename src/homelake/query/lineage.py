@@ -83,15 +83,18 @@ def why(
             )
         raise ValueError(f"unknown dataset '{dataset}'")
 
-    snap = catalog.snapshot(dataset, as_of)
-    out = Lineage(dataset, snap.snapshot_id, catalog.layer(dataset) or "silver")
-    if not snap.files:
-        return out
-    cols = [c for c, _ in _schema_at(catalog, dataset, snap.schema_version)]
-    by_url = {store.url(f.path): f.path for f in snap.files}
-
-    lease = catalog.acquire_lease(dataset, snap.snapshot_id)
+    if as_of is None:  # lease first, then read: GC cannot delete files in between
+        lease, snapshot_id = catalog.lease_current(dataset)
+    else:
+        snapshot_id = catalog.snapshot(dataset, as_of).snapshot_id  # ValueError if none
+        lease = catalog.acquire_lease(dataset, snapshot_id)
     try:
+        snap = catalog.snapshot(dataset, snapshot_id)
+        out = Lineage(dataset, snap.snapshot_id, catalog.layer(dataset) or "silver")
+        if not snap.files:
+            return out
+        cols = [c for c, _ in _schema_at(catalog, dataset, snap.schema_version)]
+        by_url = {store.url(f.path): f.path for f in snap.files}
         con = connect(s3=uses_s3(store.location))
         scan = (
             f"read_parquet([{', '.join(_lit(u) for u in by_url)}], "

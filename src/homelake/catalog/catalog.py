@@ -429,6 +429,31 @@ class Catalog:
 
             return lease_id
 
+    def lease_current(self, dataset: str, ttl_s: int = 300) -> tuple[uuid.UUID, int]:
+        """Lease the current snapshot and return (lease id, snapshot id), in one step.
+
+        Reading the snapshot first and leasing it afterwards leaves a gap: a compaction
+        can commit, and GC with a short retention delete files of the snapshot just
+        read, before the lease exists (E4 saw it). FOR SHARE also makes a concurrent
+        commit, which updates this row, wait until the lease is committed, so GC never
+        sees the new snapshot without the lease."""
+        lease_id = uuid.uuid4()
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT dataset_id, current_snapshot FROM hl.datasets WHERE name = %s FOR SHARE",
+                (dataset,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            dataset_id, snapshot_id = row
+            cur.execute(
+                "INSERT INTO hl.read_leases (lease_id, dataset_id, snapshot_id, expires_at) "
+                "VALUES (%s, %s, %s, now() + make_interval(secs => %s))",
+                (lease_id, dataset_id, snapshot_id, ttl_s),
+            )
+        return lease_id, snapshot_id
+
     def release_lease(self, lease_id: uuid.UUID) -> None:
         with self._tx() as cur:
             cur.execute("DELETE FROM hl.read_leases WHERE lease_id = %s", (lease_id,))
