@@ -110,6 +110,24 @@ class Compactor:
 
     def plan(self, dataset: str, snapshot_id: int) -> list[Bin]:
         """Bins of small files to merge in one dataset, each with its partition's score."""
+        bins = []
+        for stats, smalls in self._partitions(dataset, snapshot_id):
+            s = score(stats, self.min_small_files, self.policy)
+            if s <= 0:
+                continue
+            by_path = {f.path: f for f in smalls}
+            sizes = {f.path: f.size_bytes for f in smalls}
+            for b in first_fit_decreasing(sizes, self.s.target_file_mb * MB):
+                bins.append(Bin(dataset, s, [by_path[p] for p in b]))
+        return bins
+
+    def partition_stats(self, dataset: str, snapshot_id: int) -> list[PartitionStats]:
+        """What the scorer sees for each partition, including those it leaves alone."""
+        return [stats for stats, _ in self._partitions(dataset, snapshot_id)]
+
+    def _partitions(
+        self, dataset: str, snapshot_id: int
+    ) -> list[tuple[PartitionStats, list[DataFile]]]:
         files = self.catalog.snapshot(dataset, snapshot_id).files
         reads = (
             self.catalog.partition_reads(dataset, self.s.reads_half_life_seconds)
@@ -120,7 +138,7 @@ class Compactor:
         by_part: dict[str, list[DataFile]] = defaultdict(list)
         for f in files:
             by_part[f.partition].append(f)
-        bins = []
+        out = []
         for part, fs in by_part.items():
             smalls = [f for f in fs if f.size_bytes < small]
             stats = PartitionStats(
@@ -131,14 +149,8 @@ class Compactor:
                 sum(f.size_bytes for f in fs),
                 reads.get(part, 0.0),
             )
-            s = score(stats, self.min_small_files, self.policy)
-            if s <= 0:
-                continue
-            by_path = {f.path: f for f in smalls}
-            sizes = {f.path: f.size_bytes for f in smalls}
-            for b in first_fit_decreasing(sizes, self.s.target_file_mb * MB):
-                bins.append(Bin(dataset, s, [by_path[p] for p in b]))
-        return bins
+            out.append((stats, smalls))
+        return out
 
     def throttle(self, bins: list[Bin]) -> list[Bin]:
         """Highest score first, until `max_mb` of input is used (0 = no limit). The
