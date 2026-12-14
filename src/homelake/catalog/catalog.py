@@ -125,14 +125,24 @@ class Catalog:
             cur.execute("SELECT name FROM hl.datasets WHERE current_snapshot > 0 ORDER BY name")
             return [r[0] for r in cur.fetchall()]
 
-    def ensure_dataset(self, name: str, partition_by: list[str] | None = None) -> int:
+    def ensure_dataset(
+        self, name: str, partition_by: list[str] | None = None, layer: str = "silver"
+    ) -> int:
+        """Create the dataset if new. An existing dataset keeps its layer."""
         with self._tx() as cur:
             cur.execute(
-                "INSERT INTO hl.datasets (name, partition_by) VALUES (%s, %s) "
+                "INSERT INTO hl.datasets (name, partition_by, layer) VALUES (%s, %s, %s) "
                 "ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING dataset_id",
-                (name, partition_by or []),
+                (name, partition_by or [], layer),
             )
             return cur.fetchone()[0]
+
+    def layer(self, dataset: str) -> str | None:
+        """'silver' or 'gold'; None if the dataset does not exist."""
+        with self._tx() as cur:
+            cur.execute("SELECT layer FROM hl.datasets WHERE name = %s", (dataset,))
+            row = cur.fetchone()
+            return row[0] if row else None
 
     def current_schema(self, dataset: str) -> tuple[int, Schema]:
         """Return (version, columns). Version 0 + [] if the dataset is new."""
@@ -359,6 +369,17 @@ class Catalog:
                 (dataset,),
             )
             return cur.fetchall()
+
+    def last_summary(self, dataset: str, operation: str) -> dict | None:
+        """Summary of the newest snapshot with this operation (gold: its SQL)."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT s.summary FROM hl.snapshots s JOIN hl.datasets d USING (dataset_id) "
+                "WHERE d.name = %s AND s.operation = %s ORDER BY s.snapshot_id DESC LIMIT 1",
+                (dataset, operation),
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
 
     def partition_by(self, dataset: str) -> list[str]:
         with self._tx() as cur:

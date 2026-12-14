@@ -1,6 +1,6 @@
 # Platform
 
-> **Status:** proposal (2026-12-02), scope cut on 2026-12-04. Scaffold in `src/homelake/platform/`.
+> **Status:** CLI implemented (2026-12-13); the Studio is a scaffold (`platform/studio.py`).
 
 Assignment bullet:
 
@@ -15,6 +15,7 @@ A single DuckDB session where everything is a table:
 | Namespace | What it is | Example |
 |---|---|---|
 | `<dataset>` | Ingested data: a view over a **pinned snapshot** of Parquet files | `sales` |
+| `<gold>` | A curated table materialized from SQL (`homelake gold`), queried like any dataset | `by_channel` |
 | `<source>` (federated) | Read in place: CSV/JSON/Parquet glob, PostgreSQL table | `crm.customers` |
 | `hl.*` | The catalog itself, read-only | `hl.snapshots`, `hl.schema_versions`, `hl.data_files`, `hl.quarantine` |
 
@@ -31,18 +32,18 @@ SELECT f.partition, f.schema_version, count(*) AS files
 FROM hl.data_files f WHERE f.removed_snapshot IS NULL GROUP BY 1, 2;
 ```
 
-**Ingest vs federate** is declared per source in `homelake.toml` (`mode = "ingest" | "federate"`). Measuring freshness and latency, federated vs materialized (idea #7), is possible if time.
+**Ingest vs federate** is declared per source in `homelake.toml` (`mode = "ingest" | "federate"`). Experiment E1 measures latency federated vs ingested as data grows (idea #7).
 
 ## 2. Front-ends
 
 | Front-end | Use | Where |
 |---|---|---|
 | **CLI** `homelake …` | **Built first (core).** Demo, experiments, CI | `platform/cli.py` |
-| **HomeLake Studio** (Streamlit) | **Built second, if time.** Minimal web UI for the presentation | `platform/studio.py` |
+| **HomeLake Studio** (Streamlit) | **Scaffold, in progress.** Minimal web UI for the presentation | `platform/studio.py` |
 
 The CLI is enough for the demo: `hl.*` tables cover sources, schema versions, files and quarantine. Both front-ends call the same `homelake` library, so the Studio adds no new logic.
 
-If time allows, the Studio has three tabs, one per mechanism:
+The planned Studio tabs, one per mechanism:
 
 | Tab | Shows | Brief point |
 |---|---|---|
@@ -60,6 +61,7 @@ Written for the CLI. With the Studio, steps 2–4 follow the *Sources & schema* 
 4. Send a file with an incompatible type. It shows up in `hl.quarantine`. Queries are unaffected.
 5. Generate 5k small files and count them in `hl.data_files`. Start the query loop and compact. File count drops, latency drops, and errors stay at 0.
 6. Time travel: `SELECT count(*) FROM sales AS OF <old snapshot>`.
+7. Gold: `homelake gold by_channel "SELECT channel, sum(amount) FROM sales GROUP BY 1"`, ingest more, then `homelake gold --stale` refreshes it.
 
 ## 4. Where to innovate (platform-level)
 
@@ -74,4 +76,4 @@ Only the two cheap ideas are kept:
 
 - Authentication and multi-user access.
 - A custom SQL parser. DuckDB is the engine, and only `AS OF` needs a small rewrite.
-- Smart Home ingestion (future work in the README).
+- Smart Home ingestion as a real deployment (the experiments use synthetic smart-home data).

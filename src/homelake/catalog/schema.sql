@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS hl.datasets (
     dataset_id       SERIAL PRIMARY KEY,
     name             TEXT UNIQUE NOT NULL,
     source_id        INT REFERENCES hl.sources,
-    layer            TEXT NOT NULL DEFAULT 'silver',
+    layer            TEXT NOT NULL DEFAULT 'silver',  -- silver (ingested) | gold (materialized SQL)
     partition_by     TEXT[] NOT NULL DEFAULT '{}',
     current_snapshot BIGINT NOT NULL DEFAULT 0,
     current_schema_version   INT NOT NULL DEFAULT 0
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS hl.snapshots (
     dataset_id  INT REFERENCES hl.datasets,
     snapshot_id BIGINT NOT NULL,
     parent_id   BIGINT,
-    operation   TEXT NOT NULL,          -- append | compact | evolve
+    operation   TEXT NOT NULL,          -- append | compact | evolve | rebuild | refresh (gold)
     summary     JSONB NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (dataset_id, snapshot_id)

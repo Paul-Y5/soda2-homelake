@@ -12,7 +12,9 @@ can be driven step by step from a terminal during the presentation.
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
-    homelake rebuild DATASET      regenerate silver from the bronze copies
+    homelake rebuild DATASET      regenerate silver from the bronze copies (gold: re-run its SQL)
+    homelake gold [NAME [SQL]]    list gold datasets, build NAME from SQL, or refresh NAME
+    homelake gold --stale         refresh the gold datasets whose inputs changed
     homelake studio               launch the web UI
     homelake reset --yes          empty the catalog and delete the lake (start over)
 """
@@ -43,7 +45,7 @@ from homelake.platform.sources import (
     parse_option,
     remove_source,
 )
-from homelake.query import QueryService
+from homelake.query import QueryService, gold
 from homelake.query.service import referenced_names
 from homelake.storage import LocalStore, ObjectStore, connect, make_store, uses_s3
 
@@ -117,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("history").add_argument("dataset")
     sub.add_parser("rebuild").add_argument("dataset")
+    g = sub.add_parser("gold", help="curated datasets materialized from SQL")
+    g.add_argument("name", nargs="?", help="omit to list gold datasets")
+    g.add_argument("query", nargs="?", help="SELECT ... (omit to refresh with the stored SQL)")
+    g.add_argument("--stale", action="store_true", help="refresh every out-of-date gold dataset")
     sub.add_parser("studio")
     sub.add_parser("reset").add_argument(
         "--yes", action="store_true", help="really delete the catalog contents and lake files"
@@ -322,6 +328,8 @@ def cmd_history(args) -> int:
 
 def cmd_rebuild(args) -> int:
     catalog, store = _open()
+    if catalog.layer(args.dataset) == "gold":
+        return _gold_build(args, args.dataset, None)
     res = rebuild(connect(s3=uses_s3(store.location)), catalog, store, args.dataset)
     print(
         f"{args.dataset}: replayed {res.items} bronze item(s) -> {res.files} file(s), "
@@ -383,6 +391,45 @@ def cmd_gc(args) -> int:
     return 0
 
 
+def cmd_gold(args) -> int:
+    if args.name:
+        return _gold_build(args, args.name, args.query)
+    catalog, _ = _open()
+    names = gold.gold_datasets(catalog)
+    if args.stale:
+        todo = [n for n in names if gold.stale(catalog, n)]
+        for name in todo:
+            _gold_build(args, name, None)
+        if not todo:
+            print("every gold dataset is up to date")
+        return 0
+    for name in names:
+        changed = gold.stale(catalog, name)
+        status = (
+            "stale: "
+            + ", ".join(
+                f"{ds} {a}->{b if b is not None else 'gone'}"
+                for ds, (a, b) in sorted(changed.items())
+            )
+            if changed
+            else "fresh"
+        )
+        print(f"{name:20} {status:30} {gold.definition(catalog, name)}")
+    return 0
+
+
+def _gold_build(args, name: str, query: str | None) -> int:
+    qs = _query_service(args)
+    res = gold.build(qs, name, query)
+    _warn_skipped(qs)
+    pins = [f"{ds}@{s}" for ds, s in sorted(res.inputs.items())] + [
+        f"{src} (live)" for src in res.federated
+    ]
+    pins = ", ".join(pins) or "no lake dataset"
+    print(f"gold {res.name}: {res.rows} rows, snapshot {res.snapshot_id} (from {pins})")
+    return 0
+
+
 def cmd_studio(args) -> int:
     import subprocess
     from pathlib import Path
@@ -403,6 +450,7 @@ COMMANDS = {
     "source": cmd_source,
     "compact": cmd_compact,
     "gc": cmd_gc,
+    "gold": cmd_gold,
     "studio": cmd_studio,
     "reset": cmd_reset,
 }
@@ -430,6 +478,8 @@ def _open() -> tuple[Catalog, ObjectStore]:
 def _check_files(catalog: Catalog, store: ObjectStore, dataset: str) -> None:
     """Refuse to ingest on top of a dataset whose committed files are gone: the
     watermark would skip every item and the dataset could never be read again."""
+    if catalog.layer(dataset) == "gold":
+        raise ValueError(f"'{dataset}' is a gold dataset; a source cannot feed it")
     paths = [f.path for f in catalog.snapshot(dataset).files]
     present = {key for key, _ in store.list(f"{Layer.SILVER.value}/{dataset}")}
     missing = [p for p in paths if p not in present]
