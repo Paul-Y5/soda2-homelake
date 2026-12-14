@@ -68,7 +68,7 @@ uv run homelake gold by_channel "SELECT channel, sum(amount) FROM sales_csv GROU
 | `homelake gold [NAME [SQL]] [--stale]` | List, build or refresh gold datasets |
 | `homelake compact [DATASET] [--loop]` | Merge small files (`--loop`: run as middleware) |
 | `homelake gc [--dry-run]` | Delete files no snapshot or query needs |
-| `homelake studio` | Web UI (Streamlit; work in progress) |
+| `homelake studio` | Web UI (Streamlit): SQL, live compaction, lineage |
 | `homelake reset --yes` | Empty the catalog and delete the lake |
 
 `homelake <command> -h` lists every option.

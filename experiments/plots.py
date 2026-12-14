@@ -2,7 +2,7 @@
 
     uv run --extra experiments python experiments/plots.py
 
-Writes experiments/results/figures/*.png (300 dpi) and *.pdf (vector, for LaTeX).
+Writes experiments/results/figures/*.png (300 dpi).
 """
 
 from __future__ import annotations
@@ -47,8 +47,7 @@ def read(name: str) -> list[dict]:
 
 def save(fig, name: str) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for ext in ("png", "pdf"):
-        fig.savefig(OUT / f"{name}.{ext}", dpi=300)
+    fig.savefig(OUT / f"{name}.png", dpi=300)
     plt.close(fig)
     print("->", OUT / f"{name}.png")
 

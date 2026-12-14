@@ -1,6 +1,6 @@
 # Platform
 
-> **Status:** CLI implemented (2026-12-13); the Studio is a scaffold (`platform/studio.py`).
+> **Status:** CLI implemented; Studio implemented with the SQL, Compaction and Lineage tabs (`platform/studio.py`).
 
 Assignment bullet:
 
@@ -39,21 +39,23 @@ FROM hl.data_files f WHERE f.removed_snapshot IS NULL GROUP BY 1, 2;
 | Front-end | Use | Where |
 |---|---|---|
 | **CLI** `homelake …` | **Built first (core).** Demo, experiments, CI | `platform/cli.py` |
-| **HomeLake Studio** (Streamlit) | **Scaffold, in progress.** Minimal web UI for the presentation | `platform/studio.py` |
+| **HomeLake Studio** (Streamlit) | Web UI for the presentation: SQL, Compaction, Lineage | `platform/studio.py` |
 
 The CLI is enough for the demo: `hl.*` tables cover sources, schema versions, files and quarantine. Both front-ends call the same `homelake` library, so the Studio adds no new logic.
 
-The planned Studio tabs, one per mechanism:
+The Studio tabs:
 
 | Tab | Shows | Brief point |
 |---|---|---|
-| **SQL** | Editor + result table, cross-source joins, `AS OF` snapshot picker | Integrated SQL across heterogeneous sources |
-| **Sources & schema** | Declared sources, an "Ingest" button, schema versions with classified changes, quarantined files | Schema change detection |
+| **SQL** | Editor + result table over datasets, federated sources and `hl.*`, cross-source joins (time travel stays in the CLI, `--as-of`) | Integrated SQL across heterogeneous sources |
 | **Compaction** | File count per partition, a "Compact" button, a background query loop showing 0 errors | Compaction without disrupting queries |
+| **Lineage** | A row traced to its silver file, ingestion, bronze copy and source (gold: its SQL and inputs) | Provenance across the pipeline |
+
+A *Sources & schema* tab is not built: schema evolution and quarantine are shown with the CLI (`homelake history`, `hl.schema_versions`, `hl.quarantine`).
 
 ## 3. Demo script (≈5 min)
 
-Written for the CLI. With the Studio, steps 2–4 follow the *Sources & schema* tab and step 5 the *Compaction* tab.
+Written for the CLI. With the Studio, steps 2–4 stay in the CLI (or the SQL tab over `hl.*`), step 5 uses the *Compaction* tab, and the *Lineage* tab traces a row after step 7.
 
 1. `docker compose up -d && homelake init`
 2. Drop CSV + JSON files into `data/raw/`, then `homelake ingest`. Run a join with PostgreSQL.

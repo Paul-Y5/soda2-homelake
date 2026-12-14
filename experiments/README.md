@@ -1,6 +1,6 @@
 # Experiments
 
-One script per requirement (E1–E4). Each writes a CSV to `experiments/results/` (git-ignored) for the report.
+One script per requirement (E1–E4). Each writes a CSV to `experiments/results/`; `plots.py` turns them into the report's figures (`experiments/results/figures/*.png`).
 
 | ID | Script | Requirement | Measures | Compare against |
 |---|---|---|---|---|

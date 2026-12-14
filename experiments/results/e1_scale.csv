@@ -1,0 +1,5 @@
+readings,sources,result_rows,same_result,federated_ms,ingested_ms,speedup,ingest_s,breakeven_queries
+10000,4,20,True,146.0,77.3,1.9,0.37,6
+100000,4,20,True,241.5,94.3,2.6,0.57,4
+1000000,4,20,True,463.4,129.7,3.6,1.13,4
+5000000,4,20,True,902.0,243.2,3.7,2.11,4
