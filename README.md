@@ -63,7 +63,7 @@ uv run homelake gold by_channel "SELECT channel, sum(amount) FROM sales_csv GROU
 | `homelake sql "..." [--as-of DS=SNAP]` | Unified SQL query |
 | `homelake shell` | Interactive SQL |
 | `homelake history DATASET` | Schema versions and snapshots |
-| `homelake why DATASET "CONDITION" [--as-of N] [--limit N]` | Where matching rows came from: file, ingestion, bronze copy and original file |
+| `homelake why DATASET "CONDITION" [--as-of N] [--limit N]` | Where matching rows came from: file, ingestion, bronze copy and original file (gold: the SQL and its inputs) |
 | `homelake rebuild DATASET` | Regenerate silver from bronze (gold: re-run its SQL) |
 | `homelake gold [NAME [SQL]] [--stale]` | List, build or refresh gold datasets |
 | `homelake compact [DATASET] [--loop]` | Merge small files (`--loop`: run as middleware) |

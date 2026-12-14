@@ -12,7 +12,7 @@ can be driven step by step from a terminal during the presentation.
     homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
-    homelake why DATASET "COND"   where matching rows came from (silver, bronze, source)
+    homelake why DATASET "COND"   where matching rows came from (silver, bronze, source; gold: SQL, inputs)
     homelake rebuild DATASET      regenerate silver from the bronze copies (gold: re-run its SQL)
     homelake gold [NAME [SQL]]    list gold datasets, build NAME from SQL, or refresh NAME
     homelake gold --stale         refresh the gold datasets whose inputs changed
@@ -344,13 +344,32 @@ def cmd_why(args) -> int:
     if not res.origins:
         print(f"{args.dataset}: no row matches {args.condition} at snapshot {res.snapshot_id}")
         return 1
-    for i, o in enumerate(res.origins):
-        if i:
-            print()
-        _print_origin(args.dataset, o)
+    if res.layer == "gold":
+        _print_gold(res.origins)
+    else:
+        for i, o in enumerate(res.origins):
+            if i:
+                print()
+            _print_origin(args.dataset, o)
     if res.more:
         print(f"\n(first {args.limit} rows of snapshot {res.snapshot_id}; use --limit for more)")
     return 0
+
+
+def _print_gold(origins: list[lineage.Origin]) -> None:
+    """A gold snapshot is one file from one refresh: the rows share their lineage."""
+    for o in origins:
+        print("  ".join(f"{k}={v}" for k, v in o.row.items()))
+    o = origins[0]
+    print(f"  gold      {o.file}")
+    print(f"  written   snapshot {o.written} (refresh), {o.written_at.astimezone():%Y-%m-%d %H:%M}")
+    print(f"  sql       {o.sql}")
+    pins = ", ".join(f"{ds}@{snap}" for ds, snap in sorted(o.inputs.items()))
+    print(f"  inputs    {pins or 'no lake dataset'}")
+    if o.live:
+        print(f"  live      {', '.join(o.live)} (federated, read in place: no snapshot)")
+    for ds, snap in sorted(o.inputs.items()):
+        print(f'  next      homelake why {ds} "CONDITION" --as-of {snap}')
 
 
 def _print_origin(dataset: str, o: lineage.Origin) -> None:
