@@ -56,11 +56,11 @@ Following the brief, our focus is data management, integration, organisation and
 
 | Challenge | HomeLake mechanism | Evidence |
 |---|---|---|
-| Schema discovery and metadata extraction | `discover()` per connector; DuckDB or Arrow infers one (name, type) schema per item | §4, E1 |
-| Schema heterogeneity and evolution | change classifier, policy, schema versions, `union_by_name` reconciliation | §5, E2 |
-| Source abstraction and logical catalog | sources and datasets in the `hl` catalog; ingest or federate per source | §4, E1 |
-| Query processing across sources | DuckDB pushdown, conversion to Parquet, compaction | §6, E1, E3 |
-| Source monitoring and drift detection | fingerprints, `homelake monitor`, quarantine | §5, E2 |
+| Schema discovery and metadata extraction | `discover()` per connector; DuckDB or Arrow infers one (name, type) schema per item | Sec. 4, E1 |
+| Schema heterogeneity and evolution | change classifier, policy, schema versions, `union_by_name` reconciliation | Sec. 5, E2 |
+| Source abstraction and logical catalog | sources and datasets in the `hl` catalog; ingest or federate per source | Sec. 4, E1 |
+| Query processing across sources | DuckDB pushdown, conversion to Parquet, compaction | Sec. 6, E1, E3 |
+| Source monitoring and drift detection | fingerprints, `homelake monitor`, quarantine | Sec. 5, E2 |
 
 *Table 1. Course challenges and where HomeLake addresses them.*
 
@@ -190,9 +190,9 @@ Data is synthetic and each run is on one machine, so absolute numbers do not tra
 
 ## 8. Limitations and Future Work
 
-- Schema: renames are detected as drop plus add; the policy is the same for every dataset; BIGINT to DOUBLE may lose precision above 2^53.
+- Schema: renames are detected as drop plus add; the policy is the same for every dataset; BIGINT to DOUBLE may lose precision above 2^53; a change is not checked against saved queries to warn which ones it would break.
 - Compaction: the target size is fixed rather than adapted per dataset.
-- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted.
+- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested once it has been read 4 to 6 times.
 - Gold: each refresh recomputes the whole result as one unpartitioned file, and refresh order between dependent gold tables is not managed.
 - Platform: no web UI, authentication or multi-user access; no measured comparison with DuckLake.
 
