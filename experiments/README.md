@@ -34,7 +34,7 @@ touch the `homelake` catalog. Small-file templates are generated once and cached
 uv run python experiments/e1_unified_sql.py              # 9 formats + scale up to 5M rows
 uv run python experiments/e2_schema_evolution.py         # one batch per change kind, ~1 s
 uv run python experiments/e3_small_files.py              # ~10k files: sweep + policy
-uv run python experiments/e4_consistency.py              # 30 s with leases, 30 s without
+uv run python experiments/e4_consistency.py              # 120 s with leases, 120 s without
 ```
 
 With `STORE=s3` the lakes live in RustFS instead of `data/exp/`, one bucket per run

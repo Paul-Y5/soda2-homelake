@@ -8,7 +8,7 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data that matters to one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses promise SQL over open formats, but ingestion keeps creating small files that slow queries down, and maintaining the lake must not break the queries that read it. We present HomeLake, a small lakehouse built on Python, DuckDB and Parquet, with a PostgreSQL catalog that acts as a transaction log. It reads ten source kinds (eight file and document formats, PostgreSQL and REST APIs, files locally or on S3) either in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. In our experiments, one query joins nine formats and returns identical rows federated or ingested; all ten injected schema changes get the expected decision and queries written for the first schema keep working; compaction reduces 10,000 files to 4 and scan latency by about 20×; and 640 queries run during 101 compactions with zero errors, against 14.6 % errors without leases.
+Data that matters to one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses promise SQL over open formats, but ingestion keeps creating small files that slow queries down, and maintaining the lake must not break the queries that read it. We present HomeLake, a small lakehouse built on Python, DuckDB and Parquet, with a PostgreSQL catalog that acts as a transaction log. It reads ten source kinds (eight file and document formats, PostgreSQL and REST APIs, files locally or on S3) either in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. In our experiments, one query joins nine formats and returns identical rows federated or ingested; all ten injected schema changes get the expected decision and queries written for the first schema keep working; compaction reduces 10,000 files to 4 and scan latency by 24× locally and 61× on S3; and 2,187 queries run during 393 compactions with zero errors, against 14.4 % errors without leases.
 
 ## 1. Introduction
 
@@ -46,7 +46,7 @@ Following the brief, our focus is data management, integration, organisation and
 
 **Medallion layout.** Storage holds immutable files named by UUID under `{bronze|silver|gold}/{dataset}/{partition}/`. Bronze keeps every ingested item in its original format; silver holds typed Parquet; gold holds curated tables materialized from SQL over the lake (`homelake gold`), each refresh one snapshot recording the SQL and its inputs' snapshots. Ingestion reads the bronze copy, not the source, so silver always matches bronze; because silver is derived, `homelake rebuild` can regenerate a dataset from bronze, so native data is never lost.
 
-**Provenance.** Each append snapshot records its source, connector options and bronze object, and each compaction snapshot its inputs and outputs; every silver row also carries its append's id in a hidden column, so each row traces back to its item.
+**Provenance.** Each append snapshot records its source, connector options and bronze object, and each compaction snapshot its inputs and outputs; every silver row also carries its append's id in a hidden column. `homelake why DATASET "id = 42"` uses them to trace a row, even after compaction, to its file, ingestion, bronze copy and original item (not the line within it); a gold row traces to its SQL and input snapshots.
 
 **Catalog.** PostgreSQL tables (schema `hl`) store datasets, sources and the fingerprints of items already seen, schema versions with their changes, snapshots, the data files of each snapshot (with an added and a removed snapshot), quarantined items, read leases and decayed per-partition read counts. When a query references `hl`, the catalog is attached read-only, so `hl.snapshots` or `hl.schema_versions` can be joined with data.
 
@@ -56,11 +56,11 @@ Following the brief, our focus is data management, integration, organisation and
 
 | Challenge | HomeLake mechanism | Evidence |
 |---|---|---|
-| Schema discovery and metadata extraction | `discover()` per connector; DuckDB or Arrow infers one (name, type) schema per item | §4, E1 |
-| Schema heterogeneity and evolution | change classifier, policy, schema versions, `union_by_name` reconciliation | §5, E2 |
-| Source abstraction and logical catalog | sources and datasets in the `hl` catalog; ingest or federate per source | §4, E1 |
-| Query processing across sources | DuckDB pushdown, conversion to Parquet, compaction | §6, E1, E3 |
-| Source monitoring and drift detection | fingerprints, `homelake monitor`, quarantine | §5, E2 |
+| Schema discovery and metadata extraction | `discover()` per connector; DuckDB or Arrow infers one (name, type) schema per item | Sec. 4, E1 |
+| Schema heterogeneity and evolution | change classifier, policy, schema versions, `union_by_name` reconciliation | Sec. 5, E2 |
+| Source abstraction and logical catalog | sources and datasets in the `hl` catalog; ingest or federate per source | Sec. 4, E1 |
+| Query processing across sources | DuckDB pushdown, conversion to Parquet, compaction | Sec. 6, E1, E3 |
+| Source monitoring and drift detection | fingerprints, `homelake monitor`, quarantine | Sec. 5, E2 |
 
 *Table 1. Course challenges and where HomeLake addresses them.*
 
@@ -115,7 +115,7 @@ Typed-to-text is treated as breaking even though every value fits in a string: e
 
 ## 7. Experimental Evaluation
 
-**Setup.** One laptop (Intel Core i7-1355U, 12 threads, 15 GB RAM), Python 3.12, DuckDB 2.0.1, PyArrow 26, PostgreSQL 17 in Docker, local-folder storage. Each experiment generates deterministic synthetic smart-home data, uses its own catalog database and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
+**Setup.** DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on two laptops. E1 and E2 ran on an Intel Core i7-1355U (12 threads, 15 GB RAM, Python 3.12) with local storage; E3 and E4 on an Intel Core Ultra 5 125U (14 threads, 14 GB RAM, Python 3.14), on a local folder and on RustFS 1.0.1 (S3). Each experiment generates deterministic synthetic smart-home data, uses its own catalog database and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
 
 ### 7.1 E1: Unified SQL
 
@@ -145,44 +145,54 @@ One dataset received ten Parquet batches of 10,000 rows, each injecting one chan
 
 ### 7.3 E3: Small Files
 
-**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). Compaction took 2.1 to 3.7 s. With 16 MB or more, the 10,000 files became 4 (one per partition) and the lake shrank to 23.7 MB, since thousands of Parquet footers disappear. A full scan dropped from 1,063 ms to 51–77 ms end to end; DuckDB's execution time alone dropped from 672 ms to 4–10 ms. The remaining ~50 ms are fixed costs (catalog read, lease, view creation), so beyond a few files per partition the target size hardly matters at this scale.
+**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the 10,000 files became 4 (one per partition) and the lake shrank to 23.7 MB, since thousands of Parquet footers disappear. Locally, compaction took about 3 s and a full scan dropped from 1,385 ms to 51–70 ms end to end; DuckDB's execution alone dropped from 868 ms to 4–7 ms. The remaining ~50 ms are fixed costs (catalog read, lease, view creation), so beyond a few files per partition the target size hardly matters at this scale.
 
 ![E3 target-size sweep](../experiments/results/figures/e3_sweep.png)
 
 *Figure 3. E3: files, compaction time and query latency per target size.*
 
-**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 4). The baseline picked `cold`, which has more small files, and left the queried data untouched (hot scan 573 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 590 ms to 69 ms (8.5×). With limited I/O, compacting where queries are is what improves latency.
+**On S3.** The same run on RustFS shows that small files hurt more on object storage, where every file costs separate HTTP requests (Figure 4). The scan of 10,000 files took 8,354 ms, six times the local time; compaction took 11–18 s and brought it to 101–220 ms, 38–83× faster.
+
+![E3 local vs S3](../experiments/results/figures/e3_local_vs_s3.png)
+
+*Figure 4. E3: full scan before and after compaction (128 MB target), local folder vs S3.*
+
+**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, and left the queried data untouched (hot scan 672 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 676 ms to 55 ms (12×; on S3, from 3,999 to 110 ms). With limited I/O, compacting where queries are is what improves latency.
 
 ![E3 policy comparison](../experiments/results/figures/e3_policy.png)
 
-*Figure 4. E3: baseline vs workload-aware policy under the same budget.*
+*Figure 5. E3: baseline vs workload-aware policy under the same budget.*
 
 ### 7.4 E4: Consistency during Compaction
 
-Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 30 s, starting from 2,000 small files (Figure 5). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
+Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 120 s, starting from 2,000 small files (Table 5, Figure 6). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
 
-| Mode | Queries | Errors | Compactions | Files collected | p50 / p95 |
+| Storage | Mode | Queries | Errors | Compactions | p50 / p95 |
 |---|---|---|---|---|---|
-| leases | 640 | 0 (0 %) | 101 | 2,574 | 174 / 206 ms |
-| no leases | 616 | 90 (14.6 %) | 98 | 2,563 | 185 / 219 ms |
+| local | leases | 2,187 | 0 (0 %) | 393 | 206 / 306 ms |
+| local | no leases | 2,959 | 426 (14.4 %) | 410 | 155 / 188 ms |
+| S3 | leases | 1,121 | 0 (0 %) | 71 | 365 / 576 ms |
+| S3 | no leases | 1,327 | 27 (2.0 %) | 45 | 308 / 437 ms |
 
-*Table 5. E4 summary (30 s per mode).*
+*Table 5. E4 summary (120 s per mode).*
 
-With leases, every query returned a valid result while 101 compactions committed and 2,574 files were deleted. Without leases, the garbage collector deleted files that running queries had pinned, and 14.6 % of queries failed with "file not found". Leases cost no measurable latency.
+With leases, every query returned a valid result while 393 compactions committed locally and over 4,000 files were deleted. Without leases, the garbage collector deleted files that running queries had pinned, and queries failed with "file not found". On S3 fewer compactions ran in the same time, so fewer queries failed. Leases raised median latency by 50–60 ms; we did not isolate why.
+
+Running E4 for 120 s instead of 30 s exposed a race: a session read the snapshot's file list and only then took the lease, so a compaction and the garbage collector could delete those files in between (9 errors in 2,181 queries). The lease is now taken in the transaction that reads the current snapshot; Table 5 is after the fix.
 
 ![E4 timeline](../experiments/results/figures/e4_timeline.png)
 
-*Figure 5. E4: query latency and errors over time, with and without leases.*
+*Figure 6. E4: query latency and errors over time, with and without leases.*
 
 ### 7.5 Discussion and Threats to Validity
 
-Data is synthetic and runs are on one machine, so absolute numbers do not transfer to a cluster. Experiments used local storage; S3 support was completed late and was only tested functionally. E4 uses an aggressive retention of 0 s to expose races that a real retention window would make rarer, not impossible.
+Data is synthetic and each run is on one machine, so absolute numbers do not transfer to a cluster. Every query writes to the catalog (lease, release, read count); on the second laptop each catalog commit took 18–40 ms, so small queries there are dominated by the catalog, and E1 did not reproduce stably. S3 runs used RustFS on the same machine: they pay one HTTP request per file but no network latency, which would make small files on S3 costlier still. E4 uses an aggressive retention of 0 s to expose races that a real retention window would make rarer, not impossible.
 
 ## 8. Limitations and Future Work
 
-- Schema: renames are detected as drop plus add; the policy is the same for every dataset; BIGINT to DOUBLE may lose precision above 2^53.
+- Schema: renames are detected as drop plus add; the policy is the same for every dataset; BIGINT to DOUBLE may lose precision above 2^53; a change is not checked against saved queries to warn which ones it would break.
 - Compaction: the target size is fixed rather than adapted per dataset.
-- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted.
+- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested once it has been read 4 to 6 times.
 - Gold: each refresh recomputes the whole result as one unpartitioned file, and refresh order between dependent gold tables is not managed.
 - Platform: no web UI, authentication or multi-user access; no measured comparison with DuckLake.
 

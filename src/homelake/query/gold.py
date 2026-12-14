@@ -25,6 +25,7 @@ from homelake.schema import diff_schemas
 from homelake.storage import data_path
 
 GOLD = Layer.GOLD.value
+SAME_ROWS = {"compact", "rebuild"}  # operations that rewrite files, not rows
 
 
 @dataclass
@@ -107,9 +108,11 @@ def gold_datasets(catalog: Catalog) -> list[str]:
 
 
 def stale(catalog: Catalog, name: str) -> dict[str, tuple[int, int | None]]:
-    """Inputs that changed since the last build: {dataset: (built from, now)}.
-    `now` is None if the input dataset is gone. Federated sources have no snapshot,
-    so they never count as changed (refresh such gold datasets on a schedule)."""
+    """Inputs whose rows changed since the last build: {dataset: (built from, now)}.
+    `now` is None if the input dataset is gone. Compaction and rebuild rewrite files
+    but keep the rows, so snapshots made only by them do not count. Federated sources
+    have no snapshot, so they never count as changed (refresh such gold datasets on a
+    schedule)."""
     summary = catalog.last_summary(name, "refresh") or {}
     changed = {}
     for ds, built in summary.get("inputs", {}).items():
@@ -117,9 +120,14 @@ def stale(catalog: Catalog, name: str) -> dict[str, tuple[int, int | None]]:
             now = catalog.current_snapshot_id(ds)
         except KeyError:
             now = None
-        if now != built:
+        if now is None or (now != built and _rows_changed(catalog, ds, built, now)):
             changed[ds] = (built, now)
     return changed
+
+
+def _rows_changed(catalog: Catalog, dataset: str, after: int, upto: int) -> bool:
+    log = catalog.snapshot_log(dataset)
+    return any(op not in SAME_ROWS for sid, (op, _, _) in log.items() if after < sid <= upto)
 
 
 def _schema_version(catalog: Catalog, name: str, schema: list[tuple[str, str]]) -> int:

@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
@@ -381,6 +382,26 @@ class Catalog:
             row = cur.fetchone()
             return row[0] if row else None
 
+    def snapshot_log(self, dataset: str) -> dict[int, tuple[str, dict, datetime]]:
+        """snapshot_id -> (operation, summary, created_at) of every snapshot."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT s.snapshot_id, s.operation, s.summary, s.created_at FROM hl.snapshots s "
+                "JOIN hl.datasets d USING (dataset_id) WHERE d.name = %s",
+                (dataset,),
+            )
+            return {sid: (op, summary, at) for sid, op, summary, at in cur.fetchall()}
+
+    def added_in(self, dataset: str, paths: list[str]) -> dict[str, int]:
+        """path -> snapshot that wrote the file."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT f.path, f.added_snapshot FROM hl.data_files f "
+                "JOIN hl.datasets d USING (dataset_id) WHERE d.name = %s AND f.path = ANY(%s)",
+                (dataset, paths),
+            )
+            return dict(cur.fetchall())
+
     def partition_by(self, dataset: str) -> list[str]:
         with self._tx() as cur:
             cur.execute("SELECT partition_by FROM hl.datasets WHERE name = %s", (dataset,))
@@ -407,6 +428,31 @@ class Catalog:
                 raise KeyError("Dataset does not exist")
 
             return lease_id
+
+    def lease_current(self, dataset: str, ttl_s: int = 300) -> tuple[uuid.UUID, int]:
+        """Lease the current snapshot and return (lease id, snapshot id), in one step.
+
+        Reading the snapshot first and leasing it afterwards leaves a gap: a compaction
+        can commit, and GC with a short retention delete files of the snapshot just
+        read, before the lease exists (E4 saw it). FOR SHARE also makes a concurrent
+        commit, which updates this row, wait until the lease is committed, so GC never
+        sees the new snapshot without the lease."""
+        lease_id = uuid.uuid4()
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT dataset_id, current_snapshot FROM hl.datasets WHERE name = %s FOR SHARE",
+                (dataset,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(dataset)
+            dataset_id, snapshot_id = row
+            cur.execute(
+                "INSERT INTO hl.read_leases (lease_id, dataset_id, snapshot_id, expires_at) "
+                "VALUES (%s, %s, %s, now() + make_interval(secs => %s))",
+                (lease_id, dataset_id, snapshot_id, ttl_s),
+            )
+        return lease_id, snapshot_id
 
     def release_lease(self, lease_id: uuid.UUID) -> None:
         with self._tx() as cur:

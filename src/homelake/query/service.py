@@ -118,7 +118,8 @@ class QueryService:
         (an API is not called, nor rate-limited, by queries that do not read it).
         None = prepare everything (interactive shell).
 
-        1. for each dataset: snap = catalog.snapshot(ds, as_of.get(ds)); lease = acquire_lease
+        1. for each dataset: lease the current snapshot (lease_current), then read its
+           files; with as_of, read that snapshot and lease it
         2. create views (snapshot_view_sql) + federated views + ATTACH catalog read-only as `hl`
         3. yield con; finally release leases.
 
@@ -146,8 +147,13 @@ class QueryService:
         self.skipped = {}
         try:
             for ds in filter(wanted, self.catalog.datasets()):
-                snap = self.catalog.snapshot(ds, as_of.get(ds))
-                leases.append(self.catalog.acquire_lease(ds, snap.snapshot_id))
+                if ds in as_of:
+                    snap = self.catalog.snapshot(ds, as_of[ds])
+                    leases.append(self.catalog.acquire_lease(ds, snap.snapshot_id))
+                else:  # lease first, then read: GC cannot delete files in between
+                    lease, snap_id = self.catalog.lease_current(ds)
+                    leases.append(lease)
+                    snap = self.catalog.snapshot(ds, snap_id)
                 _, cols = self._schema_at(ds, snap)
                 urls = [self.store.url(f.path) for f in snap.files]
                 try:

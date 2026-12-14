@@ -1,6 +1,6 @@
 """E4 Consistency: queries keep running, and stay correct, while the lake changes under them.
 
-    uv run python experiments/e4_consistency.py                     # 30 s per mode
+    uv run python experiments/e4_consistency.py                     # 120 s per mode
     uv run python experiments/e4_consistency.py --seconds 10 --readers 8
 
 For `--seconds`, at the same time on one dataset of small files:
@@ -127,6 +127,7 @@ def one_mode(args, mode: str, tpl) -> tuple[dict, list[dict]]:
     store = common.load_lake(cat, f"e4-{mode}", {"events": tpl})
     if mode == "no-leases":
         cat.acquire_lease = lambda *a, **k: uuid.uuid4()  # nothing recorded: GC sees no reader
+        cat.lease_current = lambda ds, *a, **k: (uuid.uuid4(), cat.current_snapshot_id(ds))
         cat.release_lease = lambda *a, **k: None
     run = Run(counts={args.files * args.rows})
     qs_files_before = len(cat.snapshot("events").files)
@@ -190,7 +191,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--files", type=int, default=2000, help="small files at the start")
     ap.add_argument("--rows", type=int, default=200, help="rows per small file")
-    ap.add_argument("--seconds", type=float, default=30)
+    ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--readers", type=int, default=4)
     ap.add_argument("--hold-ms", type=int, default=100, help="pause inside each session")
     ap.add_argument("--max-mb", type=int, default=2, help="compaction budget per cycle")

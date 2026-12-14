@@ -148,3 +148,45 @@ def test_failed_gold_build_does_not_claim_the_name(lake, catalog, tmp_path):
     (raw / "c.csv").write_text("room,kwh\nhall,1.0\n")
     assert run("ingest", "x") == 0
     assert catalog.layer("x") == "silver"
+
+
+def test_why_on_gold_shows_its_sql_and_inputs(lake, catalog, capsys):
+    run, _, raw, _ = lake
+    (raw / "b.csv").write_text("room,kwh\nbath,2.0\n")
+    assert run("ingest") == 0
+    assert run("gold", "energy_by_room", SQL) == 0
+    capsys.readouterr()
+
+    assert run("why", "energy_by_room", "room = 'bath'") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("room=bath  kwh=3.0\n  gold      gold/energy_by_room/")
+    assert "written   snapshot 1 (refresh), " in out
+    assert f"sql       {SQL}\n" in out
+    assert "inputs    readings@2\n" in out
+    assert 'next      homelake why readings "CONDITION" --as-of 2' in out
+    assert "ingested" not in out and "not recorded" not in out
+
+    # The hint works: the input rows, as the gold build read them.
+    assert run("why", "readings", "room = 'bath'", "--as-of", "2") == 0
+    out = capsys.readouterr().out
+    assert out.count("source    readings (csv)") == 2
+    assert "a.csv" in out and "b.csv" in out
+
+
+def test_compacting_an_input_does_not_make_gold_stale(lake, catalog, capsys):
+    run, _, raw, _ = lake
+    (raw / "b.csv").write_text("room,kwh\nbath,2.0\n")
+    assert run("ingest") == 0
+    assert run("gold", "energy_by_room", SQL) == 0
+    assert run("compact", "readings", "--min-files", "2") == 0
+    assert run("rebuild", "readings") == 0
+    assert catalog.current_snapshot_id("readings") == 4
+    capsys.readouterr()
+    assert run("gold") == 0
+    assert "fresh" in capsys.readouterr().out
+
+    (raw / "c.csv").write_text("room,kwh\nbath,1.0\n")
+    assert run("ingest") == 0  # new rows: stale, measured from the build
+    capsys.readouterr()
+    assert run("gold") == 0
+    assert "stale: readings 2->5" in capsys.readouterr().out
