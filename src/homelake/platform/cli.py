@@ -498,11 +498,14 @@ def _gold_build(args, name: str, query: str | None) -> int:
 
 
 def cmd_studio(args) -> int:
+    import os
     import subprocess
     from pathlib import Path
 
     app = Path(__file__).with_name("studio.py")
-    return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app)])
+    # localhost only: the SQL editor can read and write files on this machine
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.address", "localhost"]
+    return subprocess.call(cmd, env={**os.environ, "HOMELAKE_CONFIG": args.config})
 
 
 COMMANDS = {
