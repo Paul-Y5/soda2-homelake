@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** implemented (2026-12-13). The web Studio is still a scaffold; DuckLake comparison is future work.
+> **Status:** implemented (2026-12-13). DuckLake comparison is future work.
 
 ## Goal
 
@@ -31,7 +31,7 @@ Source: [`architecture.drawio`](architecture.drawio) (export PNG/SVG with draw.i
 | **Gold** | `homelake gold NAME "SQL"` runs a query through the Query Service and materializes the result as one Parquet file in `gold/`. Each refresh is one snapshot whose summary records the SQL and the input snapshots, so stale gold tables can be detected (`--stale`). |
 | **Compactor** | Background middleware (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`, fed by every query) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite to staging → commit a new snapshot. Gold is skipped. |
 | **GC** | Deletes files removed by a commit once no read lease references them and the retention has passed, plus orphan files no commit references. Bronze is never deleted. |
-| **CLI / Studio** | `homelake …` drives every step. The Streamlit Studio (`homelake studio`) has three tabs: SQL, Compaction (a query loop running while compaction commits) and Lineage. |
+| **CLI / Studio** | `homelake …` drives every step. The Streamlit Studio (`homelake studio`) has five tabs: SQL (with time travel), Catalog (snapshots, schema versions, gold freshness), Ingest (add, remove and ingest sources), Compaction (a query loop running while compaction commits) and Lineage. |
 
 ## Schema evolution
 

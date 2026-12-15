@@ -42,7 +42,7 @@ Following the brief, our focus is data management, integration, organisation and
 
 *Figure 1. HomeLake components and data flow.*
 
-**Overview.** Connectors discover source items; ingestion copies each item to bronze, checks its schema and commits typed Parquet; the query service builds DuckDB views over a pinned snapshot; the compactor and garbage collector maintain storage in the background. A CLI exposes every step, and a web UI (`homelake studio`) shows SQL, compaction under a live query loop, and row lineage.
+**Overview.** Connectors discover source items; ingestion copies each item to bronze, checks its schema and commits typed Parquet; the query service builds DuckDB views over a pinned snapshot; the compactor and garbage collector maintain storage in the background. A CLI exposes every step, and a web UI (`homelake studio`) shows SQL with time travel, the catalog, source management and ingestion, compaction under a live query loop, and row lineage.
 
 **Medallion layout.** Storage holds immutable files named by UUID under `{bronze|silver|gold}/{dataset}/{partition}/`. Bronze keeps every ingested item in its original format; silver holds typed Parquet; gold holds curated tables materialized from SQL over the lake (`homelake gold`), each refresh one snapshot recording the SQL and its inputs' snapshots. Ingestion reads the bronze copy, not the source, so silver always matches bronze; because silver is derived, `homelake rebuild` can regenerate a dataset from bronze, so native data is never lost.
 
@@ -194,7 +194,7 @@ Data is synthetic and each run is on one machine, so absolute numbers do not tra
 - Compaction: the target size is fixed rather than adapted per dataset.
 - Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested once it has been read 4 to 6 times.
 - Gold: each refresh recomputes the whole result as one unpartitioned file, and refresh order between dependent gold tables is not managed.
-- Platform: the Studio (a Streamlit UI with SQL, live compaction and lineage tabs) runs on localhost only, with no authentication or multi-user access; no measured comparison with DuckLake.
+- Platform: the Studio (a Streamlit UI) runs on localhost only, with no authentication or multi-user access; no measured comparison with DuckLake.
 
 ## 9. Conclusion
 

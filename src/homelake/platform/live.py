@@ -1,4 +1,5 @@
-"""Background query loop for the Studio's live compaction tab.
+"""Background jobs for the Studio: the query loop and compaction (Compaction tab)
+and one-shot ingestion (Ingest tab).
 
 Plain Python, no Streamlit: the thread must never call st.*, and keeping it apart
 lets the tests drive it directly. The Studio keeps one loop in st.cache_resource
@@ -15,8 +16,12 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 
+from homelake.catalog import Catalog
 from homelake.compaction.compactor import Compactor, CompactResult
+from homelake.ingestion.monitor import ingest_source
+from homelake.models import SourceSpec
 from homelake.query import QueryService
+from homelake.storage import ObjectStore, connect, uses_s3
 
 
 @dataclass
@@ -186,6 +191,91 @@ class CompactJob:
             r = CompactResult(dataset, None, error=f"{type(e).__name__}: {e}")
         self.result = r
         report(describe(r))
+
+
+class IngestJob:
+    """Ingest the new items of some sources once, on its own thread (like
+    `homelake ingest`), logging one line per source and per item. A failing source
+    (file gone, API rate limit) is logged and the next one still runs."""
+
+    def __init__(self):
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._events: list[tuple[float, str]] = []
+        self._t0 = time.monotonic()
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(
+        self,
+        catalog: Catalog,
+        store: ObjectStore,
+        specs: list[SourceSpec],
+        check: Callable[[str], None] = lambda dataset: None,
+    ) -> None:
+        """`check(dataset)` raises if the dataset cannot take appends (files missing)."""
+        if self.running:
+            return
+        with self._lock:  # a fresh log per run, timed from its start
+            self._events.clear()
+            self._t0 = time.monotonic()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(catalog, store, specs, check),
+            name="homelake-ingest",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def event(self, text: str) -> None:
+        with self._lock:
+            self._events.append((time.monotonic() - self._t0, text))
+
+    def events(self) -> list[tuple[float, str]]:
+        with self._lock:
+            return list(self._events)
+
+    def _run(self, catalog, store, specs, check) -> None:
+        self.event(f"ingesting {', '.join(s.name for s in specs)}…")
+        try:
+            con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
+        except Exception as e:  # noqa: BLE001 - reported, the page stays up
+            self.event(f"error: {_first_line(e)}")
+            return
+        for spec in specs:
+            try:
+                if spec.dataset in catalog.datasets():
+                    check(spec.dataset)
+                ingest_source(
+                    con,
+                    catalog,
+                    store,
+                    spec,
+                    on_new=lambda spec, n: self.event(
+                        f"{spec.name} -> {spec.dataset}: {n} new item(s)"
+                    ),
+                    on_item=lambda item, res, spec=spec: self.event(
+                        f"{spec.name}: {res.decision.value} {res.rows} rows, "
+                        f"{_snapshot(res.snapshot_id)}  {item.key}"
+                    ),
+                )
+            except Exception as e:  # noqa: BLE001 - one bad source must not stop the rest
+                self.event(f"{spec.name}: error: {_first_line(e)}")
+        self.event("done")
+
+
+def _first_line(e: Exception) -> str:
+    return str(e).splitlines()[0] if str(e) else type(e).__name__
+
+
+def _snapshot(snapshot_id: int | None) -> str:
+    return f"snapshot {snapshot_id}" if snapshot_id else "not committed"
 
 
 def describe(r: CompactResult) -> str:

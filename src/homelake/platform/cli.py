@@ -259,7 +259,7 @@ def cmd_source(args) -> int:
     options = dict(parse_option(o) for o in args.option)
     spec = SourceSpec(args.name, kind, uri, options, args.mode, args.dataset)
     if not args.no_check:
-        _sample(spec)
+        print(_sample(spec))
     add_source(args.config, spec)
     print(f"added '{spec.name}' to {args.config}: {kind} {uri}, {spec.mode} -> {spec.dataset}")
     if spec.mode == "ingest":
@@ -591,16 +591,15 @@ def _ingested(res) -> str:
     return f"{res.decision.value:10} {res.rows:>8} rows  {snap:14}"
 
 
-def _sample(spec: SourceSpec) -> None:
+def _sample(spec: SourceSpec) -> str:
     """Read one item before writing the declaration, so a wrong path, URL or format
-    fails now instead of at the next ingest."""
+    fails now instead of at the next ingest. Returns one line saying what it read."""
     options = {k: v for k, v in spec.options.items() if k != "partition_by"}
     connector = connector_for(dataclasses.replace(spec, options=options))
     try:
         items = connector.discover()
         if not items:
-            print(f"warning: nothing matches {spec.uri} yet; the source is added anyway")
-            return
+            return f"warning: nothing matches {spec.uri} yet; the source is added anyway"
         rel = connector.relation(connect(s3=uses_s3(spec.uri)), items[0])
         cols = ", ".join(f"{c} {t}" for c, t in zip(rel.columns, rel.types, strict=True))
     except Exception as e:  # any reader error means a bad declaration
@@ -608,7 +607,7 @@ def _sample(spec: SourceSpec) -> None:
             f"could not read {spec.uri} as {spec.kind}: {str(e).splitlines()[0]} "
             "(fix it, or add with --no-check)"
         ) from e
-    print(f"{len(items)} item(s), e.g. {items[0].key}: {cols}")
+    return f"{len(items)} item(s), e.g. {items[0].key}: {cols}"
 
 
 def _kb(n: int) -> str:

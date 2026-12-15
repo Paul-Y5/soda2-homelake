@@ -1,6 +1,6 @@
 # Platform
 
-> **Status:** CLI implemented; Studio implemented with the SQL, Compaction and Lineage tabs (`platform/studio.py`).
+> **Status:** CLI implemented; Studio implemented with the SQL, Catalog, Ingest, Compaction and Lineage tabs (`platform/studio.py`).
 
 Assignment bullet:
 
@@ -39,7 +39,7 @@ FROM hl.data_files f WHERE f.removed_snapshot IS NULL GROUP BY 1, 2;
 | Front-end | Use | Where |
 |---|---|---|
 | **CLI** `homelake …` | **Built first (core).** Demo, experiments, CI | `platform/cli.py` |
-| **HomeLake Studio** (Streamlit) | Web UI for the presentation: SQL, Compaction, Lineage | `platform/studio.py` |
+| **HomeLake Studio** (Streamlit) | Web UI for the presentation: SQL, Catalog, Ingest, Compaction, Lineage | `platform/studio.py` |
 
 The CLI is enough for the demo: `hl.*` tables cover sources, schema versions, files and quarantine. Both front-ends call the same `homelake` library, so the Studio adds no new logic.
 
@@ -47,15 +47,17 @@ The Studio tabs:
 
 | Tab | Shows | Brief point |
 |---|---|---|
-| **SQL** | Editor + result table over datasets, federated sources and `hl.*`, cross-source joins (time travel stays in the CLI, `--as-of`) | Integrated SQL across heterogeneous sources |
+| **SQL** | Editor + result table over datasets, federated sources and `hl.*`, cross-source joins; "As of" runs it over earlier snapshots (`weather=3`) | Integrated SQL across heterogeneous sources, time travel |
+| **Catalog** | Every dataset (layer, sources, snapshot, files, rows); for one, its snapshots and schema versions; for gold, its SQL and whether an input changed since the last build | Snapshots, schema evolution, gold freshness |
+| **Ingest** | The sources in `homelake.toml`; add one (checked by reading one item), remove one, "Ingest" one or all now, with a live log | Adding heterogeneous sources, incremental ingestion |
 | **Compaction** | File count per partition, a "Compact" button, a background query loop showing 0 errors | Compaction without disrupting queries |
 | **Lineage** | A row traced to its silver file, ingestion, bronze copy and source (gold: its SQL and inputs) | Provenance across the pipeline |
 
-A *Sources & schema* tab is not built: schema evolution and quarantine are shown with the CLI (`homelake history`, `hl.schema_versions`, `hl.quarantine`).
+Quarantine stays in the CLI or the SQL tab (`hl.quarantine`). The Ingest tab runs ingestion once per click: continuous polling stays in `homelake monitor`, so nothing changes the lake by itself during a demo.
 
 ## 3. Demo script (≈5 min)
 
-Written for the CLI. With the Studio, steps 2–4 stay in the CLI (or the SQL tab over `hl.*`), step 5 uses the *Compaction* tab, and the *Lineage* tab traces a row after step 7.
+Written for the CLI. With the Studio, steps 2–4 use the *Ingest*, *SQL* and *Catalog* tabs, step 5 uses the *Compaction* tab, and the *Lineage* tab traces a row after step 7.
 
 1. `docker compose up -d && homelake init`
 2. Drop CSV + JSON files into `data/raw/`, then `homelake ingest`. Run a join with PostgreSQL.
