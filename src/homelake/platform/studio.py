@@ -4,7 +4,11 @@ Run: homelake studio   (needs: uv sync --extra studio). Listens on localhost onl
 the SQL editor can read and write files on this machine.
 
 Tabs (each one shows a requirement, so the presentation follows them):
-  SQL         one editor over the lake, federated sources and the catalog (hl.*)
+  SQL         one editor over the lake, federated sources and the catalog (hl.*),
+              now or as of earlier snapshots (time travel)
+  Catalog     every dataset with its snapshots and schema versions; gold datasets
+              with their SQL and whether an input changed since the last build
+  Ingest      add, check and remove sources, and ingest their new items now
   Compaction  a background query loop keeps running while compaction commits:
               file count drops, 0 errors, same row count
   Lineage     a row back to its silver file, ingest, bronze copy and source (or, for
@@ -17,6 +21,7 @@ loop, compaction job) live in st.cache_resource, and their threads never call st
 from __future__ import annotations
 
 import os
+import re
 import time
 
 import pandas as pd
@@ -24,10 +29,18 @@ import streamlit as st
 
 from homelake.compaction.compactor import Compactor
 from homelake.compaction.scorer import POLICIES, score
+from homelake.connectors import REGISTRY
+from homelake.models import SourceSpec
 from homelake.platform import cli
-from homelake.platform.live import CompactJob, QueryLoop
-from homelake.platform.sources import load_sources
-from homelake.query import QueryService, lineage
+from homelake.platform.live import CompactJob, IngestJob, QueryLoop
+from homelake.platform.sources import (
+    add_source,
+    infer_kind,
+    load_sources,
+    parse_option,
+    remove_source,
+)
+from homelake.query import QueryService, gold, lineage
 
 CONFIG = os.getenv("HOMELAKE_CONFIG", "homelake.toml")
 MAX_SHOWN = 10_000  # rows sent to the browser
@@ -60,6 +73,11 @@ def compact_job() -> CompactJob:
     return CompactJob()
 
 
+@st.cache_resource
+def ingest_job() -> IngestJob:
+    return IngestJob()
+
+
 # ---- page ---------------------------------------------------------------------
 
 st.set_page_config(page_title="HomeLake Studio", layout="wide")
@@ -74,17 +92,24 @@ except Exception as e:  # noqa: BLE001 - catalog down, other lake: say so and st
     st.stop()
 
 st.caption(f"lake: {store.location}")
-tab_sql, tab_compact, tab_lineage = st.tabs(["SQL", "Compaction", "Lineage"])
+tab_sql, tab_catalog, tab_ingest, tab_compact, tab_lineage = st.tabs(
+    ["SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
+)
 
 
 # ---- SQL ----------------------------------------------------------------------
 
 
-def run_sql(query: str) -> dict:
+def parse_as_of(text: str) -> dict[str, int]:
+    """`weather=3, sales=5` (commas or spaces) -> {"weather": 3, "sales": 5}."""
+    return cli._parse_as_of([p for p in re.split(r"[,\s]+", text) if p])
+
+
+def run_sql(query: str, as_of: str = "") -> dict:
     qs = query_service()
     t = time.perf_counter()
     try:
-        table = qs.sql(query)
+        table = qs.sql(query, parse_as_of(as_of) or None)
         error = None
     except Exception as e:  # noqa: BLE001 - shown to the user as is
         table, error = None, str(e)
@@ -111,8 +136,13 @@ with tab_sql:
     )
     with st.form("sql"):
         query = st.text_area("Query", default, height=140)
+        as_of = st.text_input(
+            "As of (time travel)",
+            key="sql_asof",
+            placeholder="dataset=snapshot, e.g. weather=3 (empty: current snapshots)",
+        )
         if st.form_submit_button("Run", type="primary"):
-            st.session_state.sql_result = run_sql(query)
+            st.session_state.sql_result = run_sql(query, as_of)
 
     res = st.session_state.get("sql_result")
     if res:
@@ -125,6 +155,211 @@ with tab_sql:
             shown = f" (first {MAX_SHOWN} shown)" if table.num_rows > MAX_SHOWN else ""
             st.success(f"{table.num_rows} rows{shown} · {res['ms']:.0f} ms")
             st.dataframe(table.slice(0, MAX_SHOWN).to_pandas(), hide_index=True)
+
+
+# ---- Catalog ------------------------------------------------------------------
+
+
+def sources_or_none() -> list[SourceSpec] | None:
+    try:
+        return load_sources(CONFIG)
+    except FileNotFoundError:
+        return None
+
+
+def overview(sources: list[SourceSpec]) -> pd.DataFrame:
+    fed = {s.dataset: s for s in sources if s.mode == "federate"}
+    rows = []
+    for ds in datasets:
+        snap = catalog.snapshot(ds)
+        feeds = [f"{s.name} ({s.kind})" for s in sources if s.dataset == ds and s.mode == "ingest"]
+        rows.append(
+            {
+                "dataset": ds,
+                "layer": catalog.layer(ds) or "silver",
+                "sources": ", ".join(feeds) or "-",
+                "partitioned by": ", ".join(catalog.partition_by(ds)) or "-",
+                "snapshot": snap.snapshot_id,
+                "schema version": snap.schema_version,
+                "files": len(snap.files),
+                "rows": sum(f.row_count for f in snap.files),
+                "MB": round(sum(f.size_bytes for f in snap.files) / 1024 / 1024, 2),
+            }
+        )
+    for name, s in fed.items():
+        shown = f"{s.name}.*" if s.kind == "postgres" else name
+        rows.append({"dataset": shown, "layer": "federated", "sources": f"{s.name} ({s.kind})"})
+    ints = ["snapshot", "schema version", "files", "rows"]
+    return pd.DataFrame(rows).astype({c: "Int64" for c in ints})  # federated: empty, not NaN
+
+
+def history(dataset: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The same two tables as `homelake history`."""
+    qs = query_service()
+    name = cli._lit(dataset)
+    snaps = qs.sql(
+        "SELECT s.snapshot_id AS snapshot, s.parent_id AS parent, s.operation, "
+        "s.created_at AS time, s.summary::VARCHAR AS summary "
+        "FROM hl.snapshots s JOIN hl.datasets d USING (dataset_id) "
+        f"WHERE d.name = {name} ORDER BY s.snapshot_id DESC"
+    ).to_pandas()
+    versions = qs.sql(
+        "SELECT v.version, v.created_at AS time, v.changes::VARCHAR AS changes, "
+        "v.columns::VARCHAR AS columns "
+        "FROM hl.schema_versions v JOIN hl.datasets d USING (dataset_id) "
+        f"WHERE d.name = {name} ORDER BY v.version DESC"
+    ).to_pandas()
+    return snaps, versions
+
+
+with tab_catalog:
+    sources = sources_or_none() or []
+    if not datasets and not sources:
+        st.info("The catalog is empty: add a source in the Ingest tab, then ingest it.")
+    else:
+        st.dataframe(overview(sources), hide_index=True)
+    if datasets:
+        k_dataset = st.selectbox("Dataset", datasets, key="k_dataset")
+        if catalog.layer(k_dataset) == "gold":
+            changed = gold.stale(catalog, k_dataset)
+            if changed:
+                what = ", ".join(
+                    f"{ds} (built from {b}, now {'gone' if n is None else n})"
+                    for ds, (b, n) in sorted(changed.items())
+                )
+                st.warning(f"Stale: inputs changed since the last build: {what}.")
+            else:
+                st.success("Up to date: no input changed since the last build.")
+            st.code(gold.definition(catalog, k_dataset), language="sql")
+        snaps, versions = history(k_dataset)
+        st.caption("Snapshots (newest first): query any of them from the SQL tab, As of")
+        st.dataframe(snaps, hide_index=True)
+        st.caption("Schema versions")
+        st.dataframe(versions, hide_index=True)
+
+
+# ---- Ingest -------------------------------------------------------------------
+
+KINDS = ["auto", *sorted(REGISTRY)]
+
+
+def run_ingest(specs: list[SourceSpec]) -> None:
+    ingest_job().start(catalog, store, specs, lambda ds: cli._check_files(catalog, store, ds))
+
+
+def new_source(name, uri, kind, mode, dataset, options, check) -> dict:
+    """What `homelake source add` does: infer the kind, check one item, write the toml."""
+    try:
+        kind, uri = infer_kind(uri.strip(), None if kind == "auto" else kind)
+        opts = dict(parse_option(line.strip()) for line in options.splitlines() if line.strip())
+        spec = SourceSpec(name.strip(), kind, uri, opts, mode, dataset.strip())
+        sample = cli._sample(spec) if check else "not checked"
+        add_source(CONFIG, spec)
+        return {"ok": f"Added `{spec.name}` ({kind} {uri}, {mode} -> {spec.dataset}). {sample}"}
+    except Exception as e:  # noqa: BLE001 - bad uri, name, option or file: shown as is
+        return {"error": str(e).splitlines()[0] if str(e) else type(e).__name__}
+
+
+with tab_ingest:
+    ijob = ingest_job()
+    sources = sources_or_none()
+    if sources is None:
+        st.info(f"No {CONFIG} yet: the first source added below creates it.")
+        sources = []
+    elif not sources:
+        st.info(f"{CONFIG} declares no source yet: add one below.")
+    else:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "name": s.name,
+                        "kind": s.kind,
+                        "mode": s.mode,
+                        "dataset": s.dataset,
+                        "uri": s.uri,
+                    }
+                    for s in sources
+                ]
+            ),
+            hide_index=True,
+        )
+    ingestable = [s for s in sources if s.mode == "ingest"]
+    if ingestable:
+        cols = st.columns(min(len(ingestable) + 1, 6))
+        for i, s in enumerate(ingestable):
+            if cols[i % len(cols)].button(
+                f"Ingest {s.name}", key=f"i_run_{s.name}", disabled=ijob.running
+            ):
+                run_ingest([s])
+                st.rerun()
+        if cols[-1].button("Ingest all", type="primary", key="i_run_all", disabled=ijob.running):
+            run_ingest(ingestable)
+            st.rerun()
+        if any(s.kind == "api" for s in ingestable):
+            st.caption(
+                "API sources call the remote service on every ingest; some answer 429 "
+                "(too many requests) to calls a few seconds apart."
+            )
+
+    @st.fragment(run_every=1.0)
+    def ingest_log() -> None:
+        # The fragment reruns alone: once the job ends, rerun the whole page so the
+        # Catalog, SQL tables and Compaction see the new snapshots and datasets.
+        # Module-level names are shared with the other tabs (Compaction rebinds `job`),
+        # so fetch the job here instead of closing over a global.
+        job = ingest_job()
+        was = st.session_state.get("i_was_running", False)
+        st.session_state.i_was_running = job.running
+        if was and not job.running:
+            st.rerun()
+        if job.running:
+            st.caption("Ingesting…")
+        events = job.events()
+        if events:
+            st.caption("Events")
+            st.code("\n".join(f"{t:7.1f} s  {text}" for t, text in events[-50:]), language=None)
+
+    ingest_log()
+
+    with st.expander("Add source", expanded=not sources), st.form("i_add"):
+        c1, c2 = st.columns([1, 3])
+        name = c1.text_input("Name", key="i_name", placeholder="sensors")
+        uri = c2.text_input(
+            "URI",
+            key="i_uri",
+            placeholder="folder, glob, s3://..., https://..., postgresql://...",
+        )
+        c3, c4, c5 = st.columns(3)
+        kind = c3.selectbox("Kind", KINDS, key="i_kind")
+        mode = c4.selectbox("Mode", ["ingest", "federate"], key="i_mode")
+        dataset = c5.text_input("Dataset", key="i_dataset", placeholder="(the name)")
+        options = st.text_area(
+            "Options, one KEY=VALUE per line",
+            key="i_options",
+            placeholder='partition_by=["room"]',
+        )
+        check = st.checkbox("Read one item first", value=True, key="i_check")
+        if st.form_submit_button("Add", type="primary"):
+            st.session_state.i_added = new_source(name, uri, kind, mode, dataset, options, check)
+            if "ok" in st.session_state.i_added:
+                st.rerun()
+    added = st.session_state.get("i_added")
+    if added and "error" in added:
+        st.error(added["error"])
+    elif added:
+        st.success(added["ok"])
+
+    if sources:
+        with st.expander("Remove source"):
+            c1, c2 = st.columns([3, 1])
+            gone = c1.selectbox("Source", [s.name for s in sources], key="i_remove")
+            if c2.button("Remove", key="i_remove_btn"):
+                remove_source(CONFIG, gone)
+                st.session_state.i_added = {
+                    "ok": f"Removed `{gone}`. Data already ingested stays queryable."
+                }
+                st.rerun()
 
 
 # ---- Compaction ---------------------------------------------------------------

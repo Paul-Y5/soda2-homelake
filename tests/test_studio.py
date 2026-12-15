@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("streamlit")
@@ -14,9 +15,18 @@ from streamlit.testing.v1 import AppTest
 
 from homelake.compaction.compactor import Compactor
 from homelake.platform import cli, live
-from homelake.platform.live import CompactJob, QueryLoop
+from homelake.platform.live import CompactJob, IngestJob, QueryLoop
+from homelake.platform.sources import load_sources
 
 APP = str(Path(cli.__file__).with_name("studio.py"))
+TABS = ["SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
+
+
+def tab(at, label):
+    """Elements of one tab: other tabs show dataframes and code too."""
+    return at.tabs[TABS.index(label)]
+
+
 FILES = 6  # one small file per CSV: above the default minimum of 5
 
 
@@ -113,27 +123,27 @@ def test_query_loop_counts_errors(lake):
 def test_studio_sql(lake):
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["SQL", "Compaction", "Lineage"]
-    kinds = at.dataframe[0].value.set_index("name")["kind"].to_dict()
+    assert [t.label for t in at.tabs] == TABS
+    kinds = tab(at, "SQL").dataframe[0].value.set_index("name")["kind"].to_dict()
     assert kinds == {"s": "silver", "gone": "federated (csv)", "hl.*": "catalog (read-only)"}
 
     at.text_area[0].set_value("SELECT count(*) AS n FROM s")
     at.button[0].click().run()
-    assert at.success[0].value.startswith("1 rows · ")
-    assert at.dataframe[1].value["n"].tolist() == [FILES]
+    assert tab(at, "SQL").success[0].value.startswith("1 rows · ")
+    assert tab(at, "SQL").dataframe[1].value["n"].tolist() == [FILES]
 
     at.text_area[0].set_value("SELECT * FROM gone")  # federated source with no files
     at.button[0].click().run()
-    assert "Skipped `gone`" in at.warning[0].value
-    assert "gone" in at.error[0].value
-    assert not at.success
+    assert "Skipped `gone`" in tab(at, "SQL").warning[0].value
+    assert "gone" in tab(at, "SQL").error[0].value
+    assert not tab(at, "SQL").success
 
 
 @pytest.mark.integration
 def test_studio_compaction(lake):
     made = lake
     at = AppTest.from_file(APP, default_timeout=30).run()
-    plan = at.dataframe[1].value
+    plan = tab(at, "Compaction").dataframe[0].value
     assert plan["small files / min"].tolist() == [f"{FILES} / 5"]
     assert plan["compact?"].tolist() == ["yes (1)"]
 
@@ -154,10 +164,10 @@ def test_studio_compaction(lake):
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Files"] == "1" and metrics["Errors"] == "0"
     assert metrics["Row count"] == str(FILES)
-    plan = at.dataframe[1].value  # the one output file is still small, but alone
+    plan = tab(at, "Compaction").dataframe[0].value  # the one output file is still small, but alone
     assert plan["small files / min"].tolist() == ["1 / 5"]
     assert plan["compact?"].tolist() == ["no: below the minimum"]
-    assert "query loop stopped" in at.code[0].value
+    assert "query loop stopped" in tab(at, "Compaction").code[0].value
 
 
 def test_studio_without_catalog(monkeypatch):
@@ -181,7 +191,7 @@ def test_studio_lineage_survives_compaction(lake, tmp_path):
     at = AppTest.from_file(APP, default_timeout=30).run()
 
     _trace(at, "s", "id = 3")  # one append per CSV: 3.csv is snapshot 4
-    assert at.code[0].value == "id=3  v=4.5"
+    assert tab(at, "Lineage").code[0].value == "id=3  v=4.5"
     before = [m.value for m in at.markdown]
     assert any(v.startswith("`silver/s/") for v in before)
     assert "written by snapshot 4 (append)" in before
@@ -202,11 +212,14 @@ def test_studio_lineage_survives_compaction(lake, tmp_path):
     assert f"`{tmp_path}/raw/3.csv`" in after
 
     _trace(at, "s", "id = 99")
-    assert at.warning[0].value == f"No row of s matches id = 99 at snapshot {FILES + 1}."
+    assert (
+        tab(at, "Lineage").warning[0].value
+        == f"No row of s matches id = 99 at snapshot {FILES + 1}."
+    )
     _trace(at, "s", "nope = 1")
-    assert "nope" in at.error[0].value
+    assert "nope" in tab(at, "Lineage").error[0].value
     _trace(at, "s", "true", as_of="99")
-    assert "snapshot 99" in at.error[0].value
+    assert "snapshot 99" in tab(at, "Lineage").error[0].value
 
 
 @pytest.mark.integration
@@ -217,8 +230,8 @@ def test_studio_lineage_gold_follows_inputs(lake):
 
     at = AppTest.from_file(APP, default_timeout=30).run()
     _trace(at, "g", "true")
-    assert at.dataframe[-1].value["n"].tolist() == [FILES]
-    assert query in [c.value for c in at.code]
+    assert tab(at, "Lineage").dataframe[0].value["n"].tolist() == [FILES]
+    assert query in [c.value for c in tab(at, "Lineage").code]
     assert any(m.value.startswith("`gold/g/") for m in at.markdown)
 
     at.button(key="l_follow_s").click().run()  # go to the input, at the pinned snapshot
@@ -226,4 +239,150 @@ def test_studio_lineage_gold_follows_inputs(lake):
     assert at.text_input(key="l_asof").value == str(FILES)
     at.text_input(key="l_condition").set_value("id = 0")
     at.button(key="l_trace").click().run()
-    assert at.code[0].value == "id=0  v=0.0"
+    assert tab(at, "Lineage").code[0].value == "id=0  v=0.0"
+
+
+# ---- time travel, catalog, ingest ---------------------------------------------
+
+
+def _sql(at, query, as_of=""):
+    at.text_area[0].set_value(query)
+    at.text_input(key="sql_asof").set_value(as_of)
+    return at.button[0].click().run()
+
+
+@pytest.mark.integration
+def test_studio_sql_as_of(lake):
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    _sql(at, "SELECT count(*) AS n FROM s", "s=2")  # one append per CSV
+    assert tab(at, "SQL").dataframe[1].value["n"].tolist() == [2]
+    _sql(at, "SELECT count(*) AS n FROM s", "")
+    assert tab(at, "SQL").dataframe[1].value["n"].tolist() == [FILES]
+    _sql(at, "SELECT count(*) AS n FROM s", "s=x")
+    assert "DATASET=SNAPSHOT" in tab(at, "SQL").error[0].value
+
+
+@pytest.mark.integration
+def test_studio_catalog(lake):
+    cfg = os.environ["HOMELAKE_CONFIG"]
+    assert cli.main(["--config", cfg, "gold", "g", "SELECT count(*) AS n FROM s"]) == 0
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    t = tab(at, "Catalog")
+    ov = t.dataframe[0].value.set_index("dataset")
+    assert ov.loc["s", "layer"] == "silver" and ov.loc["s", "sources"] == "s (csv)"
+    assert ov.loc["s", "snapshot"] == FILES and ov.loc["s", "files"] == FILES
+    assert ov.loc["s", "rows"] == FILES and ov.loc["g", "layer"] == "gold"
+    assert ov.loc["gone", "layer"] == "federated" and pd.isna(ov.loc["gone", "files"])
+
+    at.selectbox(key="k_dataset").set_value("s").run()
+    t = tab(at, "Catalog")
+    snaps = t.dataframe[1].value
+    assert snaps["snapshot"].tolist() == list(range(FILES, 0, -1))
+    assert set(snaps["operation"]) == {"append"}
+    assert t.dataframe[2].value["version"].tolist() == [1]
+
+    at.selectbox(key="k_dataset").set_value("g").run()
+    assert "Up to date" in tab(at, "Catalog").success[0].value
+    raw = Path(cfg).parent / "raw"
+    (raw / "new.csv").write_text("id,v\n100,1.0\n")
+    assert cli.main(["--config", cfg, "ingest", "s"]) == 0
+    at.run()
+    t = tab(at, "Catalog")
+    assert f"s (built from {FILES}, now {FILES + 1})" in t.warning[0].value
+    assert "SELECT count(*) AS n FROM s" in t.code[0].value
+
+
+@pytest.mark.integration
+def test_ingest_job(lake, catalog):
+    cfg = Path(os.environ["HOMELAKE_CONFIG"])
+    (cfg.parent / "raw" / "new.csv").write_text("id,v\n100,1.0\n")
+    specs = [s for s in load_sources(cfg) if s.mode == "ingest"]
+    bad = cfg.parent / "bad.json"
+    bad.write_text("{not json")
+    specs.insert(0, dataclasses.replace(specs[0], name="bad", kind="json", uri=str(bad)))
+    lake_catalog, store = cli._open()
+    job = IngestJob()
+    job.start(lake_catalog, store, specs)
+    job.join(30)
+    text = [t for _, t in job.events()]
+    assert "s -> s: 1 new item(s)" in text
+    assert any(t.startswith("s: accept 1 rows, snapshot 7") for t in text)
+    assert any(t.startswith("bad: error:") for t in text)  # and `s` still ran
+    assert text[-1] == "done"
+    assert catalog.current_snapshot_id("s") == FILES + 1
+
+    job.start(lake_catalog, store, specs[1:])  # a second run: a fresh log
+    job.join(30)
+    assert [t for _, t in job.events()][1:] == ["s -> s: 0 new item(s)", "done"]
+
+
+@pytest.mark.integration
+def test_studio_ingest_now(lake, catalog):
+    cfg = Path(os.environ["HOMELAKE_CONFIG"])
+    (cfg.parent / "raw" / "new.csv").write_text("id,v\n100,1.0\n")
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    names = tab(at, "Ingest").dataframe[0].value["name"].tolist()
+    assert names == ["s", "gone"]
+    at.button(key="i_run_s").click().run()
+    _wait(lambda: catalog.current_snapshot_id("s") == FILES + 1)
+    _wait(lambda: not studio_ingest_running())
+    at.run()  # the log fragment sees the job end and reruns the whole page
+    assert not at.exception
+    assert (
+        tab(at, "Catalog").dataframe[0].value.set_index("dataset").loc["s", "snapshot"] == FILES + 1
+    )
+    log = tab(at, "Ingest").code[0].value
+    assert "s -> s: 1 new item(s)" in log and "done" in log
+
+
+def studio_ingest_running():
+    import threading
+
+    return any(t.name == "homelake-ingest" for t in threading.enumerate())
+
+
+def _add(at, name, uri, **kw):
+    at.text_input(key="i_name").set_value(name)
+    at.text_input(key="i_uri").set_value(uri)
+    for k, v in kw.items():
+        w = at.text_area(key=f"i_{k}") if k == "options" else at.text_input(key=f"i_{k}")
+        w.set_value(v)
+    return at.button(key="FormSubmitter:i_add-Add").click().run()
+
+
+@pytest.mark.integration
+def test_studio_add_remove_source(lake, tmp_path):
+    cfg = Path(os.environ["HOMELAKE_CONFIG"])
+    folder = tmp_path / "rooms"
+    folder.mkdir()
+    (folder / "a.csv").write_text("room,t\nk,20\n")
+    at = AppTest.from_file(APP, default_timeout=30).run()
+
+    _add(at, "rooms", str(folder), options='partition_by=["room"]')
+    msg = tab(at, "Ingest").success[0].value
+    assert "Added `rooms` (csv" in msg and "1 item(s)" in msg
+    (rooms,) = [s for s in load_sources(cfg) if s.name == "rooms"]
+    assert rooms.uri == f"{folder}/**/*.csv" and rooms.options == {"partition_by": ["room"]}
+    assert "rooms" in tab(at, "Ingest").dataframe[0].value["name"].tolist()
+
+    before = cfg.read_text()
+    _add(at, "rooms", str(folder))
+    assert "already exists" in tab(at, "Ingest").error[0].value
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    _add(at, "other", str(bad))
+    assert "could not read" in tab(at, "Ingest").error[0].value
+    assert cfg.read_text() == before
+
+    at.selectbox(key="i_remove").set_value("rooms")
+    at.button(key="i_remove_btn").click().run()
+    assert "Removed `rooms`" in tab(at, "Ingest").success[0].value
+    assert "rooms" not in [s.name for s in load_sources(cfg)]
+
+
+@pytest.mark.integration
+def test_studio_ingest_without_config(lake, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOMELAKE_CONFIG", str(tmp_path / "none.toml"))
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    assert "the first source added below creates it" in tab(at, "Ingest").info[0].value

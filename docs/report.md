@@ -1,7 +1,7 @@
 # HomeLake: an Adaptive SQL Lakehouse for Heterogeneous Data
 
 Data Driven Systems, MSc, Universidade de Aveiro, 2026. Homework 2, Option B.
-Authors: Paulo Cunha 118741, Bernardo Martins <!-- TODO nmec -->.
+Authors: Paulo Cunha 118741, Bernardo Martins 120151.
 Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ---
@@ -42,7 +42,7 @@ Following the brief, our focus is data management, integration, organisation and
 
 *Figure 1. HomeLake components and data flow.*
 
-**Overview.** Connectors discover source items; ingestion copies each item to bronze, checks its schema and commits typed Parquet; the query service builds DuckDB views over a pinned snapshot; the compactor and garbage collector maintain storage in the background. A CLI exposes every step, and a web UI (`homelake studio`) shows SQL, compaction under a live query loop, and row lineage.
+**Overview.** Connectors discover source items; ingestion copies each item to bronze, checks its schema and commits typed Parquet; the query service builds DuckDB views over a pinned snapshot; the compactor and garbage collector maintain storage in the background. A CLI exposes every step, and a web UI (`homelake studio`) shows SQL with time travel, the catalog, source management and ingestion, compaction under a live query loop, and row lineage.
 
 **Medallion layout.** Storage holds immutable files named by UUID under `{bronze|silver|gold}/{dataset}/{partition}/`. Bronze keeps every ingested item in its original format; silver holds typed Parquet; gold holds curated tables materialized from SQL over the lake (`homelake gold`), each refresh one snapshot recording the SQL and its inputs' snapshots. Ingestion reads the bronze copy, not the source, so silver always matches bronze; because silver is derived, `homelake rebuild` can regenerate a dataset from bronze, so native data is never lost.
 
@@ -136,7 +136,7 @@ Typed-to-text is treated as breaking even though every value fits in a string: e
 
 *Figure 2. E1: latency of the four-source join as data grows.*
 
-APIs were left out because network latency is not reproducible. In a one-off CLI measurement, a join of a federated API with two ingested datasets spent about 0.25 s fetching the API and about 10 ms executing the query: federation buys freshness at the price of the source's latency on every query. <!-- TODO re-measure before submission (energy_price in both modes) -->
+APIs were left out because network latency is not reproducible. In a separate measurement, a join of the electricity-price API with two ingested datasets (96, 48 and 48 rows) took 0.77 s as a CLI command with the API federated and 0.41 s with it ingested. The query itself ran in about 10 ms in both modes; opening the session took 267 ms against 67 ms (medians of eight runs), most of it the API request. Federation buys freshness at the price of the source's latency on every query.
 
 ### 7.2 E2: Schema Evolution
 
@@ -194,15 +194,13 @@ Data is synthetic and each run is on one machine, so absolute numbers do not tra
 - Compaction: the target size is fixed rather than adapted per dataset.
 - Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested once it has been read 4 to 6 times.
 - Gold: each refresh recomputes the whole result as one unpartitioned file, and refresh order between dependent gold tables is not managed.
-- Platform: the Studio (a Streamlit UI with SQL, live compaction and lineage tabs) runs on localhost only, with no authentication or multi-user access; no measured comparison with DuckLake.
+- Platform: the Studio (a Streamlit UI) runs on localhost only, with no authentication or multi-user access; no measured comparison with DuckLake.
 
 ## 9. Conclusion
 
 HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL catalog covers the Option B brief: ten source kinds behind one SQL dialect, schema changes classified and absorbed or quarantined without breaking queries, and compaction that prioritises the partitions queries read while running beside them without errors, thanks to pinned snapshots and read leases.
 
 ## References
-
-<!-- TODO verify each entry against the full text before submission (see docs/state-of-art.md) -->
 
 1. M. Armbrust, A. Ghodsi, R. Xin, M. Zaharia. Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics. CIDR, 2021.
 2. M. Armbrust et al. Delta Lake: High-Performance ACID Table Storage over Cloud Object Stores. PVLDB 13(12), 2020.
