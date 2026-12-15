@@ -1,7 +1,7 @@
 # HomeLake: an Adaptive SQL Lakehouse for Heterogeneous Data
 
 Data Driven Systems, MSc, Universidade de Aveiro, 2026. Homework 2, Option B.
-Authors: Paulo Cunha 118741, Bernardo Martins.
+Authors: Paulo Cunha 118741, Bernardo Martins 120151.
 Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ---
