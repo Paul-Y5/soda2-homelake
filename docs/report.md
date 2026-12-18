@@ -28,15 +28,9 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 ## 2. Background and Related Work
 
-**Table formats.** Delta Lake [2], Apache Iceberg [9] and Apache Hudi [10] turn immutable Parquet files into a table: a log or manifest lists the files of each version and a commit atomically publishes a new one. DuckLake [11] keeps this metadata in a SQL database, as HomeLake does: the catalog is a set of PostgreSQL tables, and a commit is one SQL transaction with a compare-and-swap on the current snapshot.
+**Table formats and federation.** Delta Lake [2], Apache Iceberg [9] and Apache Hudi [10] publish each table version as a list of immutable Parquet files; DuckLake [11] keeps that list in a SQL database, as HomeLake does in PostgreSQL. Federated engines such as Apache Calcite [4] query sources in place instead; HomeLake supports both per source and converts once copying pays off.
 
-**Federation.** Systems such as Apache Calcite [4] query sources in place to avoid conversion; lakehouses copy data into one format. Dremio reads data natively and substitutes optimised copies (*reflections*) for frequent queries. HomeLake supports both per source and converts adaptively once copying pays off.
-
-**Schema evolution.** Work on NoSQL stores and data lakes distinguishes change kinds and lazy versus eager migration [7]. Table formats mostly allow added columns and fixed type promotions; we attach an explicit decision to every change class.
-
-**Small files.** Merge strategies based on bin packing [6] reduce metadata and open costs in HDFS. Delta's `OPTIMIZE` and Iceberg's `rewrite_data_files` bin-pack small files; OCF-HP [5] schedules Hudi compaction by predicted hot partitions, of which our scorer is a simple form.
-
-**Consistency.** Snapshot isolation [3] lets readers see a fixed state while writers commit. Lakehouses get it from immutable files and a versioned file list; the remaining risk is deleting files an old snapshot still needs, which Iceberg and Delta handle with time-based retention. We add read leases.
+**Schema, small files and consistency.** Schema-evolution work distinguishes change kinds and lazy versus eager migration [7]; table formats mostly allow added columns and fixed promotions, while we attach a decision to every change class. Small files are merged by bin packing [6] (Delta `OPTIMIZE`, Iceberg `rewrite_data_files`); OCF-HP [5] schedules compaction by predicted hot partitions, of which our scorer is a simple form. Snapshot isolation [3] protects readers, but old files are deleted after a time-based retention; we add read leases.
 
 ## 3. Architecture
 
@@ -63,7 +57,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 | CSV, JSON, Parquet, Avro, Excel | DuckDB readers (Avro and Excel through extensions installed on first use) |
 | PostgreSQL | DuckDB `postgres` scanner (ATTACH, read-only) |
 | XML, ORC | Python adapters (`xml.etree`, `pyarrow.orc`) to Arrow |
-| PDF | one row per page `(file, page, text)`, or per table row (`tables = true`, pdfplumber) |
+| PDF | one row per page `(file, page, text)`, or per table row (`tables = true`, or `"text"` for tables without ruling lines; pdfplumber) |
 | REST / JSON API | `httpx` to Arrow |
 | Any file kind on S3 | `s3://bucket/pattern` URIs |
 
@@ -105,7 +99,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Snapshot isolation.** A compaction writes its outputs into `silver/`, outside any snapshot, and then commits one transaction: new snapshot = base files − inputs + outputs, guarded by a compare-and-swap on the dataset's current snapshot. If an ingestion committed in between, the compaction rebases onto the new snapshot as long as all its inputs are still live; otherwise it deletes its outputs and retries next cycle. It never overwrites newer data, and running queries keep their pinned snapshot.
 
-**Leases and garbage collection.** Removed files are not deleted at commit time. The garbage collector deletes a file only when its removal is older than a retention period and no live lease pins a snapshot that contains it. It also removes orphans (files of a crashed writer, never committed), but only after one hour, because E4 showed that a younger "orphan" may be the output of a compaction not yet committed. Bronze is never collected.
+**Leases and garbage collection.** A query reads its snapshot's file list and takes a lease on it in one transaction, so no deletion can fall in between. Removed files are not deleted at commit time. The garbage collector deletes a file only when its removal is older than a retention period and no live lease pins a snapshot that contains it. It also removes orphans (files of a crashed writer, never committed), but only after one hour, because E4 showed that a younger "orphan" may be the output of a compaction not yet committed. Bronze is never collected.
 
 ## 7. Experimental Evaluation
 
@@ -187,7 +181,7 @@ One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k 
 
 ### 7.6 E6: Compaction vs DuckLake
 
-E3's 10,000 small files (not partitioned) were registered 100 per snapshot in HomeLake and DuckLake [11], both with PostgreSQL catalogs, and compacted to 128 MB (Figure 8). Both reached one file; DuckLake's `merge_adjacent_files` took 2.1 s, our compactor 3.1 s. Before compaction a point lookup took 31 ms on DuckLake but 1,458 ms on HomeLake: DuckLake prunes files by min/max statistics in its catalog, while our view opens every footer. After compaction our execution was faster (7–24 ms vs 24–30 ms, which include DuckLake's per-query catalog read).
+E3's 10,000 small files (not partitioned) were registered 100 per snapshot in HomeLake and DuckLake [11], both with PostgreSQL catalogs, and compacted to 128 MB (Figure 8). Both reached one file; DuckLake's `merge_adjacent_files` took 2.1 s, our compactor 3.1 s. Before compaction a point lookup took 31 ms on DuckLake but 1,458 ms on HomeLake, likely because DuckLake skips files by the min/max statistics in its catalog, while our view opens every footer. After compaction, execution took 7–24 ms in HomeLake and 24–30 ms in DuckLake, but DuckLake's figure includes reading its catalog, which our session pays while it is prepared (a full scan takes 87 ms end to end). Our compaction is on par with DuckLake's; the gap is pruning files before reading them.
 
 ![E6 DuckLake](../experiments/results/figures/e6_ducklake.png)
 
@@ -208,7 +202,7 @@ Data is synthetic and runs use one machine, so absolute numbers do not transfer.
 
 ## 9. Conclusion
 
-HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL catalog covers the Option B brief: ten source kinds behind one SQL dialect, schema changes classified and absorbed or quarantined without breaking queries, and compaction that prioritises the data queries read while running beside them without errors, thanks to pinned snapshots and read leases.
+HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL catalog covers the Option B brief: ten source kinds behind one SQL dialect, schema changes classified and absorbed or quarantined without breaking queries, and compaction that prioritises the data queries read while running beside them without errors, thanks to pinned snapshots and read leases. Updates and deletes at the source become snapshots too, so time travel and lineage survive them. Adaptive modes defer conversion until reads pay for it, at half the cost of staying native, and our compaction matches DuckLake's.
 
 ## References
 
