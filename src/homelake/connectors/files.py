@@ -148,23 +148,30 @@ class PdfConnector(_PyFileConnector):
 
     Option `tables = true`: one row per row of every table in the PDF instead:
     (file, page, table, row, <header columns...>). pdfplumber finds a table by its
-    ruling lines; its first row is the header. Cells stay text (the schema inspector
+    ruling lines (`tables = "text"`: by how the words line up, for tables drawn
+    without lines); its first row is the header. Cells stay text (the schema inspector
     sees VARCHAR; cast in SQL). Tables with other headers add columns, NULL elsewhere.
     """
 
     kind = "pdf"
 
     def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
-        tables = bool(self.spec.options.get("tables", False))
+        mode = self.spec.options.get("tables", False)
+        tables = bool(mode)
+        if mode not in (False, True, "lines", "text"):
+            raise ValueError(f'pdf option tables: true, "lines" or "text", not {mode!r}')
+        strategy = "text" if mode == "text" else "lines"
+        settings = {"vertical_strategy": strategy, "horizontal_strategy": strategy}
         rows = []
         with pdfplumber.open(src) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
                 if not tables:
                     rows.append({"file": name, "page": i, "text": page.extract_text() or ""})
                     continue
-                for t, table in enumerate(page.extract_tables(), start=1):
+                for t, table in enumerate(page.extract_tables(settings), start=1):
                     header = _header(table[0]) if table else []
-                    for r, cells in enumerate(table[1:], start=1):
+                    body = [c for c in table[1:] if any(x not in (None, "") for x in c)]
+                    for r, cells in enumerate(body, start=1):  # "text" adds blank rows
                         row = {"file": name, "page": i, "table": t, "row": r}
                         row.update(zip(header, cells, strict=False))
                         rows.append(row)

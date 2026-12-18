@@ -26,12 +26,13 @@ def minimal_pdf(pages: list[str]) -> bytes:
     return pdf_from_streams([f"BT /F1 24 Tf 72 720 Td ({text}) Tj ET" for text in pages])
 
 
-def table_pdf(rows: list[list[str]], x=72, y=700, w=100, h=20) -> bytes:
-    """One page with a ruled table: a line around every cell, text inside it."""
+def table_pdf(rows: list[list[str]], x=72, y=700, w=100, h=20, ruled=True) -> bytes:
+    """One page with a table: text in a grid of cells, ruled (a line around every
+    cell) or not (only the words' alignment shows the columns)."""
     ops = []
-    for i in range(len(rows) + 1):  # horizontal rules
+    for i in range(len(rows) + 1 if ruled else 0):  # horizontal rules
         ops.append(f"{x} {y - i * h} m {x + w * len(rows[0])} {y - i * h} l S")
-    for j in range(len(rows[0]) + 1):  # vertical rules
+    for j in range(len(rows[0]) + 1 if ruled else 0):  # vertical rules
         ops.append(f"{x + j * w} {y} m {x + j * w} {y - h * len(rows)} l S")
     for i, row in enumerate(rows):
         for j, text in enumerate(row):
@@ -184,3 +185,26 @@ def test_pdf_tables(tmp_path):
     # text only, no ruling lines: no table, no rows (not an error)
     path.write_bytes(minimal_pdf(["Hello lake"]))
     assert conn.relation(duckdb.connect(), item).fetchall() == []
+
+
+def test_pdf_tables_without_ruling_lines(tmp_path):
+    """tables = "text": columns found from the words' alignment, no lines needed."""
+    rows = [
+        ["month", "kwh", "eur"],
+        ["jan", "310", "62"],
+        ["feb", "280", "56"],
+        ["mar", "295", "59"],
+    ]
+    path = tmp_path / "src" / "bill.pdf"
+    path.parent.mkdir()
+    path.write_bytes(table_pdf(rows, ruled=False))
+    spec = SourceSpec(name="p", kind="pdf", uri=str(path), options={"tables": True})
+    (item,) = connector_for(spec).discover()
+    assert connector_for(spec).relation(duckdb.connect(), item).fetchall() == []  # no lines
+    spec.options["tables"] = "text"
+    rel = connector_for(spec).relation(duckdb.connect(), item)
+    assert rel.columns == ["file", "page", "table", "row", "month", "kwh", "eur"]
+    assert sorted_rows(rel)[0] == ("bill.pdf", 1, 1, 1, "jan", "310", "62")
+    spec.options["tables"] = "grid"
+    with pytest.raises(ValueError):
+        connector_for(spec).relation(duckdb.connect(), item)
