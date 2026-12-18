@@ -127,7 +127,7 @@ def why(
     appends = {
         (s.get("ingest_id") or f"snapshot:{sid}"): sid
         for sid, (op, s, _) in log.items()
-        if op == "append"
+        if op in ("append", "replace")
     }
     for *values, ingest_id, url in rows:
         path = by_url[url]
