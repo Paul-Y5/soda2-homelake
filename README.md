@@ -11,7 +11,7 @@ Adaptive SQL lakehouse for heterogeneous data sources: unified SQL, schema evolu
 - **Heterogeneous sources:** CSV, JSON, Parquet, Avro, ORC, XML, Excel, PDF, PostgreSQL, REST APIs, local folders or S3 (RustFS).
 - **Unified SQL:** one DuckDB query joins ingested datasets, federated (read-in-place) sources and the catalog itself (`hl.*`), with time travel (`--as-of`).
 - **Schema evolution:** changes are detected on ingest; compatible ones evolve the schema, breaking ones go to quarantine.
-- **Small-file compaction:** a middleware merges small Parquet files, prioritising the datasets queries actually read.
+- **Small-file compaction:** a middleware merges small Parquet files, prioritising the partitions queries actually scan.
 - **Consistency:** every change is a snapshot in a PostgreSQL catalog; running queries keep their snapshot while compaction commits.
 
 Data flows through three layers: `bronze/` (raw copy of each item), `silver/` (typed Parquet, rebuildable from bronze) and `gold/` (curated tables materialized from SQL).
@@ -78,12 +78,13 @@ uv run homelake gold by_channel "SELECT channel, sum(amount) FROM sales_csv GROU
 | `homelake init` | Create the catalog tables |
 | `homelake sources` / `source add NAME URI` / `source remove NAME` | List, declare or remove sources in `homelake.toml` |
 | `homelake ingest [SOURCE]` | Ingest new or changed items |
-| `homelake monitor` | Keep ingesting as items appear (Ctrl-C to stop) |
+| `homelake monitor [--no-events]` | Keep ingesting as items appear: local folders on file events, S3 and APIs by polling (Ctrl-C to stop) |
 | `homelake sql "..." [--as-of DS=SNAP]` | Unified SQL query |
 | `homelake shell` | Interactive SQL |
 | `homelake history DATASET` | Schema versions and snapshots |
 | `homelake why DATASET "CONDITION" [--as-of N] [--limit N]` | Where matching rows came from: file, ingestion, bronze copy and original file (gold: the SQL and its inputs) |
 | `homelake rebuild DATASET` | Regenerate silver from bronze (gold: re-run its SQL) |
+| `homelake promote [DATASET]` | Convert hot `auto`/`lazy` datasets to Parquet (or one now, however few its reads) |
 | `homelake gold [NAME [SQL]] [--stale]` | List, build or refresh gold datasets |
 | `homelake compact [DATASET] [--loop]` | Merge small files (`--loop`: run as middleware) |
 | `homelake gc [--dry-run]` | Delete files no snapshot or query needs |
