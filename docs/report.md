@@ -8,7 +8,7 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
+Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 61× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
 
 ## 1. Introduction
 
@@ -138,19 +138,19 @@ One dataset received ten Parquet batches of 10,000 rows: the first created the s
 
 ### 7.3 E3: Small Files
 
-**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 963 ms to 35–43 ms end to end (DuckDB execution alone: 595 to 3–7 ms). The remaining ~35 ms are fixed costs (catalog read, lease, views), so beyond a few files per partition the target size hardly matters here.
+**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 1,141 ms to 42–49 ms end to end (DuckDB execution alone: 692 to 4–7 ms). The remaining ~40 ms are fixed costs (catalog read, lease, views, read tracking), so beyond a few files per partition the target size hardly matters here.
 
 ![E3 target-size sweep](../experiments/results/figures/e3_sweep.png)
 
 *Figure 3. E3: file count and full-scan latency (end to end and DuckDB execution only) per target size.*
 
-**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 4): the scan took 4,969 ms, five times the local time, and compaction (7–9 s) brought it to 66–93 ms, 53–75× faster.
+**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 4): the scan took 4,911 ms, four times the local time, and compaction (7–10 s) brought it to 80–97 ms, 51–62× faster.
 
 ![E3 local vs S3](../experiments/results/figures/e3_local_vs_s3.png)
 
 *Figure 4. E3: full scan before and after compaction (128 MB target), local folder vs S3.*
 
-**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 514 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 517 ms to 33 ms (16×; on S3, from 2,341 to 79 ms).
+**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 623 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 638 ms to 47 ms (14×; on S3, from 2,344 to 75 ms).
 
 ![E3 policy comparison](../experiments/results/figures/e3_policy.png)
 
