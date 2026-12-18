@@ -73,9 +73,9 @@ class SourceSpec:
     kind: str  # csv | json | parquet | postgres | excel | xml | avro | orc | pdf | api
     uri: str  # path/glob, s3://..., DSN, URL
     options: dict = field(default_factory=dict)
-    mode: str = "ingest"  # "ingest" (materialize to Parquet) | "federate" (query in place)
-    # Dataset the source feeds (default: its own name). Several sources can share one,
-    # e.g. CSV + JSON files of the same entity; schema evolution reconciles them.
+    mode: str = "ingest"   
+    # "ingest" (materialize to Parquet) | "federate" (query in place) | "auto" (federate,
+    # ingest once hot) | "lazy" (copy to bronze only, rebuild silver once hot)
     dataset: str = ""
 
     def __post_init__(self) -> None:
