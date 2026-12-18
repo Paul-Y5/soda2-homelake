@@ -74,3 +74,25 @@ def test_apis_are_polled_less_often(setup):
     monitor.last_poll["p"] = 0
     assert not monitor.due(api, 299) and monitor.due(api, 300)
     assert monitor.due(SourceSpec("f", "csv", "x"), 0)  # never polled yet
+
+
+def test_file_events_make_a_local_source_due_at_once(catalog, tmp_path):
+    """events=True: a file landing in a watched folder is ingested on the next cycle,
+    not after the polling interval; files outside the glob do not wake it."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cfg = tmp_path / "homelake.toml"
+    cfg.write_text(f'[sources.s]\nkind = "csv"\nuri = "{raw}/*.csv"\n')
+    store = LocalStore(str(tmp_path / "lake"))
+    monitor = Monitor(lambda: load_sources(cfg), catalog, store, interval_s=3600, events=True)
+    try:
+        assert monitor.poll_once(now=0) == []  # starts watching raw/
+        (raw / "notes.txt").write_text("not a csv")
+        assert not monitor.wake.wait(1.0)  # outside the glob: ignored
+        (raw / "a.csv").write_text("id\n1\n")
+        assert monitor.wake.wait(5.0)  # the watcher saw it
+        (e,) = monitor.poll_once(now=1)  # the interval (3600 s) has not elapsed
+        assert e.result.rows == 1 and catalog.current_snapshot_id("s") == 1
+        assert monitor.poll_once(now=2) == []  # handled: no longer due
+    finally:
+        monitor.close()
