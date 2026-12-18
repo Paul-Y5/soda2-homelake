@@ -34,3 +34,11 @@ def test_split_as_of():
     with pytest.raises(ValueError, match="ev"):
         split_as_of("SELECT * FROM ev AS OF 1", {"ev": 2})
     assert split_as_of("SELECT 1", {"ev": 2}) == ("SELECT 1", {"ev": 2})
+
+
+def test_split_as_of_rejects_a_dataset_read_both_current_and_old():
+    from homelake.query.service import split_as_of
+
+    with pytest.raises(ValueError, match="ev"):  # one view per name: both would be pinned
+        split_as_of("SELECT * FROM ev UNION ALL SELECT * FROM ev AS OF 1")
+    assert split_as_of("SELECT * FROM ev AS OF 1 JOIN w USING (id)")[1] == {"ev": 1}

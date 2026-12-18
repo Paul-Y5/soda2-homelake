@@ -40,27 +40,42 @@ def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: l
 
 # FROM/JOIN <dataset> AS OF <snapshot>, or a quoted string literal (skipped as is).
 _AS_OF = re.compile(
-    r"""('(?:[^']|'')*')|\b(from|join)(\s+)("?)(\w+)\4\s+as\s+of\s+(\d+)\b""", re.IGNORECASE
+    r"""('(?:[^']|'')*')|\b(from|join)(\s+)("?)(\w+)\4(?:\s+as\s+of\s+(\d+)\b)?""",
+    re.IGNORECASE,
 )
 
 
 def split_as_of(query: str, as_of: dict[str, int] | None = None) -> tuple[str, dict[str, int]]:
     """Time travel in SQL: `FROM ev AS OF 3` -> (`FROM ev`, {"ev": 3}), merged with an
     explicit `as_of` (--as-of ev=3). DuckDB has no AS OF clause, so it is cut from the
-    query before parsing and the snapshot is pinned as with --as-of. A dataset pinned
-    to two different snapshots is an error: the session has one view per name."""
+    query before parsing and the snapshot is pinned as with --as-of. The session has
+    one view per name, so a dataset read at two snapshots in one query (two AS OF
+    values, or one reference with AS OF and one without) is an error."""
     pins = dict(as_of or {})
+    clause: set[str] = set()  # pinned by an AS OF in the query
+    plain: set[str] = set()  # referenced without one
 
     def cut(m: re.Match) -> str:
         if m.group(1):
             return m.group(1)
-        ds, snap = m.group(5).lower(), int(m.group(6))
+        ds = m.group(5).lower()
+        if m.group(6) is None:
+            plain.add(ds)
+            return m.group(0)
+        snap = int(m.group(6))
         if pins.get(ds, snap) != snap:
             raise ValueError(f"{ds}: pinned to snapshots {pins[ds]} and {snap}")
         pins[ds] = snap
+        clause.add(ds)
         return f"{m.group(2)}{m.group(3)}{m.group(4)}{m.group(5)}{m.group(4)}"
 
-    return _AS_OF.sub(cut, query), pins
+    out = _AS_OF.sub(cut, query)
+    if both := sorted(clause & plain):
+        raise ValueError(
+            f"{', '.join(both)}: read both with and without AS OF in one query; "
+            "a query sees one snapshot per dataset"
+        )
+    return out, pins
 
 
 def referenced_names(query: str) -> set[str] | None:
