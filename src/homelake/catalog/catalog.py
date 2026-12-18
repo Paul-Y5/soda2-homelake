@@ -35,7 +35,7 @@ class LakeMismatch(Exception):
 
 ALL_TABLES = (
     "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
-    "hl.read_leases, hl.quarantine, hl.partition_stats"
+    "hl.read_leases, hl.quarantine, hl.partition_stats", "hl.native_reads"
 )
 
 
@@ -139,11 +139,18 @@ class Catalog:
             return cur.fetchone()[0]
 
     def layer(self, dataset: str) -> str | None:
-        """'silver' or 'gold'; None if the dataset does not exist."""
+        """'bronze' (lazy, not promoted) or 'silver' or 'gold'; None if the dataset does not exist."""
         with self._tx() as cur:
             cur.execute("SELECT layer FROM hl.datasets WHERE name = %s", (dataset,))
             row = cur.fetchone()
             return row[0] if row else None
+
+    def set_layer(self, dataset: str, layer: str) -> None:
+        with self._tx() as cur:
+            cur.execute("UPDATE hl.datasets SET layer = %s WHERE name = %s", (layer, dataset))
+            if cur.rowcount == 0:
+                raise KeyError(dataset)
+
 
     def current_schema(self, dataset: str) -> tuple[int, Schema]:
         """Return (version, columns). Version 0 + [] if the dataset is new."""
@@ -522,3 +529,27 @@ class Catalog:
                 (half_life_s, dataset),
             )
             return {part: float(r) for part, r in cur.fetchall()}
+
+    def record_native_read(self, dataset: str, half_life_s: float = 3600) -> None:
+        """One query read `dataset` in its native format (decayed, as record_read)."""
+        with self._tx() as cur:
+            cur.execute(
+                "INSERT INTO hl.native_reads (dataset, reads, last_read) VALUES (%s, 1, now()) "
+                "ON CONFLICT (dataset) DO UPDATE SET "
+                "reads = hl.native_reads.reads * power(0.5, "
+                "  extract(epoch FROM now() - hl.native_reads.last_read) / %s) + 1, "
+                "last_read = now()",
+                (dataset, half_life_s),
+            )
+
+    def native_reads(self, dataset: str, half_life_s: float = 3600) -> float:
+        """Decayed native reads of `dataset`; 0 if never read in place."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT reads * power(0.5, extract(epoch FROM now() - last_read) / %s) "
+                "FROM hl.native_reads WHERE dataset = %s",
+                (half_life_s, dataset),
+            )
+            row = cur.fetchone()
+            return float(row[0]) if row else 0.0
+

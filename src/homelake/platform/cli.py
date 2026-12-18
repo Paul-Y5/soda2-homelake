@@ -37,7 +37,8 @@ from homelake.compaction.gc import ORPHAN_MIN_AGE_S, collect
 from homelake.config import settings
 from homelake.connectors import REGISTRY, connector_for
 from homelake.ingestion import rebuild
-from homelake.ingestion.monitor import API_INTERVAL_S, Monitor, ingest_source
+from homelake.ingestion.monitor import API_INTERVAL_S, Monitor, ingest_source, ingested_specs
+from homelake.ingestion.promotion import native, promote, promote_hot
 from homelake.models import Layer, SourceSpec
 from homelake.platform.sources import (
     add_source,
@@ -71,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("name")
     add.add_argument("uri", help="file, glob, folder, http(s) URL or postgresql:// DSN")
     add.add_argument("--kind", choices=sorted(REGISTRY), help="default: from the URI")
-    add.add_argument("--mode", choices=["ingest", "federate"], default="ingest")
+    add.add_argument("--mode", choices=["ingest", "federate", "auto", "lazy"], default="ingest")
     add.add_argument("--dataset", default="", help="dataset it feeds (default: NAME)")
     add.add_argument(
         "--option", action="append", default=[], metavar="KEY=VALUE", help="reader option"
@@ -125,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--as-of", type=int, default=None, metavar="SNAPSHOT")
     w.add_argument("--limit", type=int, default=10, metavar="N")
     sub.add_parser("rebuild").add_argument("dataset")
+    pr = sub.add_parser("promote", help="convert hot auto/lazy datasets to Parquet")
+    pr.add_argument("dataset", nargs="?", help="promote this one now, however few its reads")
+
     g = sub.add_parser("gold", help="curated datasets materialized from SQL")
     g.add_argument("name", nargs="?", help="omit to list gold datasets")
     g.add_argument("query", nargs="?", help="SELECT ... (omit to refresh with the stored SQL)")
@@ -188,14 +192,15 @@ def cmd_sources(args) -> int:
 
 
 def cmd_ingest(args) -> int:
-    specs = [s for s in load_sources(args.config) if s.mode == "ingest"]
+    catalog, store = _open()
+    specs = ingested_specs(load_sources(args.config), set(catalog.datasets()))
+
     if args.source:
         specs = [s for s in specs if s.name == args.source]
         if not specs:
             print(f"error: no ingest source named '{args.source}'", file=sys.stderr)
             return 1
 
-    catalog, store = _open()
     for ds in {s.dataset for s in specs} & set(catalog.datasets()):
         _check_files(catalog, store, ds)
     con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
@@ -234,6 +239,8 @@ def cmd_monitor(args) -> int:
                 at = time.strftime("%H:%M:%S")
                 if e.error:
                     print(f"{at} {e.source}: {e.error}", file=sys.stderr, flush=True)
+                elif e.result is None:  # a promotion
+                    print(f"{at} {e.dataset}: {e.item}", flush=True)
                 else:
                     print(
                         f"{at} {e.source} -> {e.dataset}: {_ingested(e.result)} {e.item}",
@@ -262,7 +269,7 @@ def cmd_source(args) -> int:
         print(_sample(spec))
     add_source(args.config, spec)
     print(f"added '{spec.name}' to {args.config}: {kind} {uri}, {spec.mode} -> {spec.dataset}")
-    if spec.mode == "ingest":
+    if spec.mode in ("ingest", "lazy"):
         print(f"next: `homelake ingest {spec.name}` (or keep `homelake monitor` running)")
     else:
         print(
@@ -335,7 +342,7 @@ def cmd_history(args) -> int:
 def cmd_why(args) -> int:
     catalog, store = _open()
     try:
-        federated = [s.dataset for s in load_sources(args.config) if s.mode == "federate"]
+        federated = [s.dataset for s in load_sources(args.config) if s.mode in ("federate", "auto")]
     except FileNotFoundError:
         federated = []
     res = lineage.why(
@@ -397,6 +404,10 @@ def cmd_rebuild(args) -> int:
     catalog, store = _open()
     if catalog.layer(args.dataset) == "gold":
         return _gold_build(args, args.dataset, None)
+    
+    if catalog.layer(args.dataset) == Layer.BRONZE.value:
+        raise ValueError(f"{args.dataset} is lazy (bronze only): `homelake promote {args.dataset}`")
+
     res = rebuild(connect(s3=uses_s3(store.location)), catalog, store, args.dataset)
     print(
         f"{args.dataset}: replayed {res.items} bronze item(s) -> {res.files} file(s), "
@@ -404,6 +415,31 @@ def cmd_rebuild(args) -> int:
     )
     return 0
 
+def cmd_promote(args) -> int:
+    """Native auto/lazy datasets read often enough -> Parquet (ingestion.promotion)."""
+    catalog, store = _open()
+    specs = load_sources(args.config)
+    con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
+    if args.dataset:
+        ingested = set(catalog.datasets())
+        spec = next(
+            (s for s in specs if s.dataset == args.dataset and native(s, catalog, ingested)),
+            None,
+        )
+        if spec is None:
+            raise ValueError(f"{args.dataset}: no auto/lazy source still read natively")
+        promote(con, catalog, store, specs, spec)
+        print(f"{args.dataset}: promoted ({spec.mode})")
+        return 0
+    done = promote_hot(
+        con, catalog, store, specs,
+        on_promote=lambda p: print(
+            f"{p.dataset}: promoted ({p.mode}), {p.reads:.1f} reads >= {p.threshold}"
+        ),
+    )
+    if not done:
+        print("nothing to promote")
+    return 0
 
 def cmd_compact(args) -> int:
     catalog, store = _open()
@@ -517,6 +553,7 @@ COMMANDS = {
     "history": cmd_history,
     "why": cmd_why,
     "rebuild": cmd_rebuild,
+    "promote": cmd_promote,
     "monitor": cmd_monitor,
     "source": cmd_source,
     "compact": cmd_compact,
@@ -533,7 +570,7 @@ COMMANDS = {
 def _query_service(args) -> QueryService:
     federated: list[SourceSpec] = []
     try:
-        federated = [s for s in load_sources(args.config) if s.mode == "federate"]
+        federated = [s for s in load_sources(args.config) if s.mode in ("federate", "auto")]
     except FileNotFoundError:
         pass  # no homelake.toml: ingested datasets + hl.* only
     return QueryService(*_open(), federated)

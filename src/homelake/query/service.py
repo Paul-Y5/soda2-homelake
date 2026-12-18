@@ -18,7 +18,7 @@ import duckdb
 from homelake.catalog import Catalog
 from homelake.config import settings
 from homelake.connectors import SourceItem, connector_for
-from homelake.models import Snapshot, SourceSpec
+from homelake.models import Layer, Snapshot, SourceSpec
 from homelake.storage import ObjectStore, connect, uses_s3
 
 
@@ -145,6 +145,8 @@ class QueryService:
         )
         leases = []
         self.skipped = {}
+        count = only is not None  # a query, not the shell: count native reads
+        ingested = self.catalog.datasets()
         try:
             for ds in filter(wanted, self.catalog.datasets()):
                 if ds in as_of:
@@ -171,7 +173,7 @@ class QueryService:
                         else "old snapshot files deleted (gc) or lost; rebuild restores only the current one"
                     )
                     self.skipped[ds] = f"{str(e).splitlines()[0]} ({hint})"
-            self._federate_all(con, wanted)
+            self._federate_all(con, wanted, set(ingested), count)
             if wanted("hl"):
                 self._attach_catalog(con)
             yield con
@@ -188,7 +190,7 @@ class QueryService:
         return snap.schema_version, [c for c, _ in schema]
 
     def _federate_all(
-        self, con: duckdb.DuckDBPyConnection, wanted: Callable[[str], bool] = lambda _: True
+        self, con: duckdb.DuckDBPyConnection, wanted: Callable[[str], bool] = lambda _: True, ingested: set[str] = frozenset(), count: bool = False
     ) -> None:
         """Federated sources -> read in place.
 
@@ -198,6 +200,8 @@ class QueryService:
 
         A source that cannot be read (no files yet, API or DB down) is skipped and
         listed in `self.skipped`, so it does not break queries that never touch it.
+
+        An auto source is read here only until promoted: once its dataset is in ingested, the Parquet view of the same name answers the same SQL. Until then, with count, each query that reads it counts one native read.
         """
         by_dataset: dict[str, list[str]] = {}
         for spec in self.federated:
@@ -210,6 +214,9 @@ class QueryService:
                         f"ATTACH '{spec.uri}' AS \"{spec.name}\" (TYPE postgres, READ_ONLY)"
                     )
                     continue
+                if spec.mode == "auto" and spec.dataset in ingested:
+                    continue  # promoted: read the Parquet copy instead
+
                 rel = connector_for(spec).relation(con, SourceItem(key=spec.uri, fingerprint=""))
                 src_view = f"_src_{spec.name}"
                 rel.create_view(src_view, replace=True)
@@ -217,6 +224,12 @@ class QueryService:
                 self.skipped[spec.name] = str(e).splitlines()[0]
                 continue
             by_dataset.setdefault(spec.dataset, []).append(src_view)
+        
+        if count:
+            auto = {s.dataset for s in self.federated if s.mode == "auto"}
+            for ds in auto & set(by_dataset):
+                self.catalog.record_native_read(ds, settings.reads_half_life_seconds)
+
         for ds, views in by_dataset.items():
             union = " UNION ALL BY NAME ".join(f'SELECT * FROM "{v}"' for v in views)
             con.execute(f'CREATE OR REPLACE TEMP VIEW "{ds}" AS {union}')

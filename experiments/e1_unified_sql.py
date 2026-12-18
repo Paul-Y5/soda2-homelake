@@ -167,7 +167,7 @@ def specs(src: Path, names: list[str], mode: str) -> list[SourceSpec]:
     for name in names:
         kind, file, opts = SOURCES[name]
         # Federated PostgreSQL is ATTACHed under the source name: crm.public.owners.
-        sname = "crm" if kind == "postgres" and mode == "federate" else name
+        sname = "crm" if kind == "postgres" and mode in ("federate", "auto") else name
         uri = pg_dsn(PG_DB) if file is None else str(src / file)
         out.append(SourceSpec(sname, kind, uri, opts, mode=mode, dataset=name))
     return out

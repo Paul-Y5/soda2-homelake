@@ -54,7 +54,7 @@ def lake():
 
 def federated():
     try:
-        return [s for s in load_sources(CONFIG) if s.mode == "federate"]
+        return [s for s in load_sources(CONFIG) if s.mode in ("federate", "auto")]
     except FileNotFoundError:
         return []  # no homelake.toml: ingested datasets + hl.* only
 
@@ -168,11 +168,11 @@ def sources_or_none() -> list[SourceSpec] | None:
 
 
 def overview(sources: list[SourceSpec]) -> pd.DataFrame:
-    fed = {s.dataset: s for s in sources if s.mode == "federate"}
+    fed = {s.dataset: s for s in sources if s.mode in ("federate", "auto")}
     rows = []
     for ds in datasets:
         snap = catalog.snapshot(ds)
-        feeds = [f"{s.name} ({s.kind})" for s in sources if s.dataset == ds and s.mode == "ingest"]
+        feeds = [f"{s.name} ({s.kind})" for s in sources if s.dataset == ds and s.mode != "federate"]
         rows.append(
             {
                 "dataset": ds,
@@ -284,7 +284,7 @@ with tab_ingest:
             ),
             hide_index=True,
         )
-    ingestable = [s for s in sources if s.mode == "ingest"]
+    ingestable = [s for s in sources if s.mode in ("ingest", "lazy")]
     if ingestable:
         cols = st.columns(min(len(ingestable) + 1, 6))
         for i, s in enumerate(ingestable):
@@ -332,7 +332,7 @@ with tab_ingest:
         )
         c3, c4, c5 = st.columns(3)
         kind = c3.selectbox("Kind", KINDS, key="i_kind")
-        mode = c4.selectbox("Mode", ["ingest", "federate"], key="i_mode")
+        mode = c4.selectbox("Mode", ["ingest", "federate", "auto", "lazy"], key="i_mode")
         dataset = c5.text_input("Dataset", key="i_dataset", placeholder="(the name)")
         options = st.text_area(
             "Options, one KEY=VALUE per line",
