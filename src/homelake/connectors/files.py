@@ -145,20 +145,55 @@ class XmlConnector(_PyFileConnector):
 
 class PdfConnector(_PyFileConnector):
     """PDF -> one row per page: (file, page, text), for full-text-style SQL.
-    Extracting tables inside the PDF (pdfplumber.extract_tables) is future work.
+
+    Option `tables = true`: one row per row of every table in the PDF instead:
+    (file, page, table, row, <header columns...>). pdfplumber finds a table by its
+    ruling lines; its first row is the header. Cells stay text (the schema inspector
+    sees VARCHAR; cast in SQL). Tables with other headers add columns, NULL elsewhere.
     """
 
     kind = "pdf"
 
     def _read(self, con, src, name: str) -> duckdb.DuckDBPyRelation:
+        tables = bool(self.spec.options.get("tables", False))
         rows = []
         with pdfplumber.open(src) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
-                rows.append(
+                if not tables:
+                    rows.append({"file": name, "page": i, "text": page.extract_text() or ""})
+                    continue
+                for t, table in enumerate(page.extract_tables(), start=1):
+                    header = _header(table[0]) if table else []
+                    for r, cells in enumerate(table[1:], start=1):
+                        row = {"file": name, "page": i, "table": t, "row": r}
+                        row.update(zip(header, cells, strict=False))
+                        rows.append(row)
+        if tables and not rows:  # no table (pdfplumber needs ruling lines): no rows
+            return con.from_arrow(
+                pa.table(
                     {
-                        "file": name,
-                        "page": i,
-                        "text": page.extract_text() or "",
+                        "file": pa.array([], pa.string()),
+                        "page": pa.array([], pa.int64()),
+                        "table": pa.array([], pa.int64()),
+                        "row": pa.array([], pa.int64()),
                     }
                 )
-        return con.from_arrow(pa.Table.from_pylist(rows))
+            )
+        # from_pylist takes its columns from the first row: list them all
+        cols = list(dict.fromkeys(k for row in rows for k in row))
+        return con.from_arrow(pa.Table.from_pylist([{c: row.get(c) for c in cols} for row in rows]))
+
+
+def _header(cells: list[str | None]) -> list[str]:
+    """Column names from a table's first row: blank -> col_N, repeats -> name_2.
+    Names already used for the row's position (file, page, table, row) get a _ too."""
+    out: list[str] = []
+    for n, cell in enumerate(cells, start=1):
+        name = " ".join((cell or "").split()) or f"col_{n}"
+        if name in ("file", "page", "table", "row"):
+            name = f"{name}_"
+        base, k = name, 2
+        while name in out:
+            name, k = f"{base}_{k}", k + 1
+        out.append(name)
+    return out
