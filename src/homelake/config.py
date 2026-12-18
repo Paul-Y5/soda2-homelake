@@ -25,10 +25,6 @@ class Settings:
     compact_max_mb: int = int(os.getenv("COMPACT_MAX_MB", "0"))
     # How fast past reads stop counting in the workload-aware score.
     reads_half_life_seconds: int = int(os.getenv("READS_HALF_LIFE_SECONDS", "3600"))
-    # Which partitions a query scanned is measured on 1 query in READ_SAMPLE (the first,
-    # then every Nth), weighted by the queries since the last one: the compactor needs
-    # the trend, not every read. 1 = measure every query.
-    read_sample: int = max(1, int(os.getenv("READ_SAMPLE", "10")))
     # Native reads (decayed like the above) after which `homelake promote` converts an
     # auto/lazy dataset to Parquet. Default: E1's break-even (3-6 queries, median 4).
     # Override per kind with PROMOTE_READS_<KIND>, e.g. PROMOTE_READS_CSV.

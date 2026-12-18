@@ -42,4 +42,3 @@ With the Studio, steps 2–6 use the Ingest, Home, SQL and Catalog tabs, step 7 
 8. Gold: `homelake gold by_room "SELECT room, count(*) AS n FROM events GROUP BY 1"`; ingest more events, then `homelake gold --stale` refreshes it.
 9. Event-driven ingestion: `homelake monitor --interval 120`, then `datagen.py --files 1 --out data/raw/events`: the file is ingested within a second (a watched folder), not after 120 s.
 10. Convert when it pays: `homelake source add daily_auto "data/raw/household-daily/*.parquet" --mode auto`; query it four times (`hl.native_reads` counts), `homelake promote`; the same SQL now reads Parquet (`hl.datasets`: `daily_auto`, silver).
-11. Reads per partition: a source with `--option 'partition_by=["room"]'`; `SELECT avg(value) FROM sensors WHERE room = 'kitchen'` raises only `room=kitchen` in `hl.partition_stats` (the Compaction tab's plan uses it).

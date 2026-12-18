@@ -174,27 +174,16 @@ def test_queries_feed_the_workload_stats(lake):
     ingest, _, catalog, store = lake
     ingest("a.csv", "id,room\n1,kitchen\n2,bath\n", partition_by=["room"])
     qs = QueryService(catalog, store, [])
-    qs.sql("SELECT * FROM ev")
-    qs.sql("SELECT sum(id) FROM ev")
-    with qs.session(only={"ev"}):  # prepared but never queried: nothing read
+    with qs.session(only={"ev"}):
         pass
-    with qs.session() as con:  # the shell is not counted
-        con.sql("SELECT * FROM ev").fetchall()
-    qs.sql("SELECT * FROM ev", as_of={"ev": 1})  # time travel reads old files, not current ones
+    with qs.session(only={"ev"}):
+        pass
+    with qs.session():  # the shell prepares everything but has not read anything yet
+        pass
+    with qs.session({"ev": 1}, only={"ev"}):  # time travel reads old files, not current ones
+        pass
     reads = catalog.partition_reads("ev", 3600)
     assert reads == pytest.approx({"room=bath": 2, "room=kitchen": 2}, rel=1e-3)
-
-
-@pytest.mark.integration
-def test_reads_count_only_the_partitions_a_query_scans(lake):
-    ingest, _, catalog, store = lake
-    ingest("a.csv", "id,room\n1,kitchen\n2,bath\n3,hall\n", partition_by=["room"])
-    qs = QueryService(catalog, store, [])
-    assert qs.sql("SELECT sum(id) AS s FROM ev WHERE room = 'kitchen'")["s"][0].as_py() == 1
-    qs.sql("SELECT id FROM ev WHERE room IN ('kitchen', 'bath')")
-    qs.sql("SELECT count(*) FROM ev")  # footers only: every opened partition counts
-    reads = catalog.partition_reads("ev", 3600)
-    assert reads == pytest.approx({"room=kitchen": 3, "room=bath": 2, "room=hall": 1}, rel=1e-3)
 
 
 @pytest.mark.integration
@@ -410,25 +399,3 @@ def test_compaction_and_gc_right_after_the_file_list_is_read(lake, monkeypatch, 
     else:
         assert len(why(catalog, store, "ev", "true").origins) == 2
     assert raced and len(collect(catalog, store, 0).tombstoned) == 2  # released: now they go
-
-
-@pytest.mark.integration
-def test_sampled_reads_keep_the_total(lake, monkeypatch):
-    """READ_SAMPLE=3: the 1st, 4th and 7th queries are measured, weighted 1, 3 and 3."""
-    import dataclasses
-
-    import homelake.query.service as service
-
-    ingest, _, catalog, store = lake
-    ingest("a.csv", "id,room\n1,kitchen\n2,bath\n", partition_by=["room"])
-    monkeypatch.setattr(service, "settings", dataclasses.replace(service.settings, read_sample=3))
-    qs = QueryService(catalog, store, [])
-    measured = []
-    real = service.scanned_partitions
-    monkeypatch.setattr(
-        service, "scanned_partitions", lambda con, f: measured.append(1) or real(con, f)
-    )
-    for _ in range(7):
-        qs.sql("SELECT sum(id) FROM ev WHERE room = 'kitchen'")
-    assert len(measured) == 3
-    assert catalog.partition_reads("ev", 3600) == pytest.approx({"room=kitchen": 7}, rel=1e-3)

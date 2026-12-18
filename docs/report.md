@@ -8,7 +8,7 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 61× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
+Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
 
 ## 1. Introduction
 
@@ -75,7 +75,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 **Adaptive modes.** An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Each query that reads native data counts one decayed read. At N reads, `homelake promote` (or the monitor) converts the dataset under the same name, so the same SQL now reads Parquet. N follows ski rental: convert once the extra cost of native reads equals one conversion, which is E1's break-even (3 to 6), so N defaults to 4.
 
-**Query service.** HomeLake parses each query to find the tables it references and prepares only those, so an API is not called by a query that does not read it. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends, and the partitions the query scans are recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with `UNION ALL BY NAME`. A failing source is skipped and reported.
+**Query service.** HomeLake parses each query to find the tables it references and prepares only those, so an API is not called by a query that does not read it. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends, and the read is recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with `UNION ALL BY NAME`. A failing source is skipped and reported.
 
 ## 5. Schema Evolution
 
@@ -99,7 +99,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Problem.** Each ingestion commit creates at least one file per partition, so frequent small batches produce thousands of tiny files, each adding open, metadata and footer costs to a scan.
 
-**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` is a read count stored per partition and decayed with a one-hour half-life. After each query, DuckDB's file log shows which files had data read, not only their footer; each of their partitions counts one read, so a query filtered on the partition column warms only its partitions. This costs about 20 % on a scan of 10,000 uncompacted files and is negligible once compacted. The logarithm keeps one hot partition from starving the rest.
+**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` is a read count stored per partition and decayed with a one-hour half-life. A query counts as a read of every partition of each dataset it references, so the score separates hot datasets from cold ones, not partitions within one. The logarithm keeps one hot partition from starving the rest.
 
 **Bin packing and budget.** Small files of each partition are packed by first-fit decreasing into bins of the target size (128 MB by default). All bins compete for one per-cycle budget of input bytes: the highest-scoring run first, the rest wait.
 
@@ -138,19 +138,19 @@ One dataset received ten Parquet batches of 10,000 rows: the first created the s
 
 ### 7.3 E3: Small Files
 
-**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 1,141 ms to 42–49 ms end to end (DuckDB execution alone: 692 to 4–7 ms). The remaining ~40 ms are fixed costs (catalog read, lease, views, read tracking), so beyond a few files per partition the target size hardly matters here.
+**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 963 ms to 35–43 ms end to end (DuckDB execution alone: 595 to 3–7 ms). The remaining ~35 ms are fixed costs (catalog read, lease, views), so beyond a few files per partition the target size hardly matters here.
 
 ![E3 target-size sweep](../experiments/results/figures/e3_sweep.png)
 
 *Figure 3. E3: file count and full-scan latency (end to end and DuckDB execution only) per target size.*
 
-**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 4): the scan took 4,911 ms, four times the local time, and compaction (7–10 s) brought it to 80–97 ms, 51–62× faster.
+**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 4): the scan took 4,969 ms, five times the local time, and compaction (7–9 s) brought it to 66–93 ms, 53–75× faster.
 
 ![E3 local vs S3](../experiments/results/figures/e3_local_vs_s3.png)
 
 *Figure 4. E3: full scan before and after compaction (128 MB target), local folder vs S3.*
 
-**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 623 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 638 ms to 47 ms (14×; on S3, from 2,344 to 75 ms).
+**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 514 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 517 ms to 33 ms (16×; on S3, from 2,341 to 79 ms).
 
 ![E3 policy comparison](../experiments/results/figures/e3_policy.png)
 
@@ -193,7 +193,7 @@ Data is synthetic and runs are on one machine, so absolute numbers do not transf
 
 - Updates: datasets are append-only; there is no row-level UPDATE, DELETE or MERGE.
 - Schema: renames are detected as drop plus add; one policy for all datasets; BIGINT to DOUBLE may lose precision above 2^53.
-- Compaction: fixed target size; read tracking adds about 20 % to queries over many small files; a gold refresh counts every partition of its inputs.
+- Compaction: fixed target size; reads are counted per dataset. Counting the partitions a query scans (from DuckDB's file log) picked the right partition in a test but did not speed the query up: the view opens every file's footer (`union_by_name`), so the total file count dominates. Pruning files by partition before building the view would make it pay.
 - Sources: S3 and APIs are polled (local folders use file events); PostgreSQL has no change fingerprint or incremental ingestion; PDF tables need ruling lines, and their cells stay text.
 - Adaptive modes: N is fixed per source kind, not estimated per source; a promoted dataset never returns to native; `auto` has no snapshots or schema checks before promotion.
 - Gold: each refresh recomputes the whole result; refresh order between dependent gold tables is not managed.

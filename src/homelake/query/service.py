@@ -10,12 +10,10 @@ So a single query can join Parquet + CSV + PostgreSQL + catalog metadata.
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import duckdb
-import pyarrow as pa
 
 from homelake.catalog import Catalog
 from homelake.config import settings
@@ -37,50 +35,6 @@ def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: l
         f'CREATE OR REPLACE TEMP VIEW "{name}" AS '
         f"SELECT {cols} FROM read_parquet([{files}], union_by_name = true)"
     )
-
-
-def scanned_partitions(
-    con: duckdb.DuckDBPyConnection, files: dict[str, tuple[str, str, int]]
-) -> dict[str, set[str]]:
-    """Partitions whose data the session's queries actually read, per dataset, from
-    DuckDB's FileSystem log (enable_logging('FileSystem') before the queries).
-
-    files: url -> (dataset, partition, size). The view opens every file (union_by_name
-    reads every footer), but filters skip row groups by their min/max statistics, so
-    only the files a query needs get their data read. A footer read always ends at the
-    end of the file; a data read ends before it. So a file was scanned iff one READ ends
-    before its size. A dataset whose files were only opened (count(*) answered from the
-    footers) counts the partitions it opened: the query still paid one open per file.
-    """
-    urls = list(files)
-    con.register(
-        "_hl_files",
-        pa.table(
-            {
-                "url": urls,
-                "ds": [files[u][0] for u in urls],
-                "part": [files[u][1] for u in urls],
-                "size": [files[u][2] for u in urls],
-            }
-        ),
-    )
-    # Aggregated in DuckDB: a scan of 10k files logs tens of thousands of entries.
-    rows = con.execute(
-        "SELECT f.ds, f.part, bool_or(l.op = 'READ' AND l.pos + l.bytes < f.size) "
-        "FROM (SELECT message->>'path' AS path, message->>'op' AS op, "
-        "      TRY_CAST(message->>'pos' AS BIGINT) AS pos, "
-        "      TRY_CAST(message->>'bytes' AS BIGINT) AS bytes "
-        "      FROM duckdb_logs WHERE type = 'FileSystem') l "
-        "JOIN _hl_files f ON f.url = l.path GROUP BY ALL"
-    ).fetchall()
-    con.unregister("_hl_files")
-    data: dict[str, set[str]] = {}
-    opened: dict[str, set[str]] = {}
-    for ds, part, read in rows:
-        opened.setdefault(ds, set()).add(part)
-        if read:
-            data.setdefault(ds, set()).add(part)
-    return {ds: data.get(ds) or parts for ds, parts in opened.items()}
 
 
 def referenced_names(query: str) -> set[str] | None:
@@ -152,22 +106,6 @@ class QueryService:
         self.store = store
         self.federated = federated or []
         self.skipped: dict[str, str] = {}  # dataset/source -> why the session left it out
-        # Read sampling (settings.read_sample): queries since the last measured one.
-        self._unmeasured = 0
-        self._measured_once = False
-        self._sample_lock = threading.Lock()
-
-    def _sample(self) -> int:
-        """0: do not measure this query; else measure it, standing for that many reads
-        (itself plus the unmeasured queries before it). The first query is measured,
-        so a one-query process (the CLI) still counts its read."""
-        with self._sample_lock:
-            weight = self._unmeasured + 1
-            if self._measured_once and weight < settings.read_sample:
-                self._unmeasured = weight
-                return 0
-            self._unmeasured, self._measured_once = 0, True
-            return weight
 
     @contextmanager
     def session(
@@ -208,7 +146,6 @@ class QueryService:
         leases = []
         self.skipped = {}
         count = only is not None  # a query, not the shell: count native reads
-        scanned: dict[str, tuple[str, str, int]] = {}  # url -> dataset, partition, size
         promoted = self.catalog.promoted()
         try:
             for ds in filter(wanted, self.catalog.datasets()):
@@ -236,11 +173,12 @@ class QueryService:
                 urls = [self.store.url(f.path) for f in snap.files]
                 try:
                     con.execute(snapshot_view_sql(ds, snap, urls, cols))
-                    if count and ds not in as_of:
-                        # A query (not the shell) reads the current files: after it
-                        # runs, tell the compactor which partitions it scanned.
-                        for url, f in zip(urls, snap.files, strict=True):
-                            scanned[url] = (ds, f.partition, f.size_bytes)
+                    if only is not None and ds not in as_of:
+                        # A query (not the shell) reads the current files: tell the
+                        # compactor. The view lists files explicitly, so DuckDB opens
+                        # every partition of the dataset; all of them count as read.
+                        parts = sorted({f.partition for f in snap.files})
+                        self.catalog.record_read(ds, parts, settings.reads_half_life_seconds)
                 except duckdb.IOException as e:  # committed files gone (lake wiped/moved)
                     hint = (
                         f"`homelake rebuild {ds}` restores it"
@@ -251,15 +189,7 @@ class QueryService:
             self._federate_all(con, wanted, promoted, count)
             if wanted("hl"):
                 self._attach_catalog(con)
-            weight = self._sample() if scanned else 0
-            if weight:
-                con.execute("CALL enable_logging('FileSystem')")
             yield con
-            if weight:  # the query ran: record what it read
-                for ds, parts in scanned_partitions(con, scanned).items():
-                    self.catalog.record_read(
-                        ds, sorted(parts), settings.reads_half_life_seconds, weight
-                    )
         finally:
             for lease in leases:
                 self.catalog.release_lease(lease)
@@ -373,8 +303,8 @@ class QueryService:
         """Run a query and return an Arrow table.
 
         `as_of` pins datasets to older snapshots ({"ds": 42}: time travel).
-        session() records a read of each partition the query scanned
-        (scanned_partitions), for the compactor's workload-aware score.
+        session() records a read of every partition of each referenced dataset
+        (per-partition tracking of what the query actually scanned is future work).
         """
         with self.session(as_of, referenced_names(query)) as con:
             return con.sql(query).to_arrow_table()  # drained before the session closes

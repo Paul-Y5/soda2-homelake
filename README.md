@@ -11,7 +11,7 @@ Adaptive SQL lakehouse for heterogeneous data sources: unified SQL, schema evolu
 - **Heterogeneous sources:** CSV, JSON, Parquet, Avro, ORC, XML, Excel, PDF, PostgreSQL, REST APIs, local folders or S3 (RustFS).
 - **Unified SQL:** one DuckDB query joins ingested datasets, federated (read-in-place) sources and the catalog itself (`hl.*`), with time travel (`--as-of`).
 - **Schema evolution:** changes are detected on ingest; compatible ones evolve the schema, breaking ones go to quarantine.
-- **Small-file compaction:** a middleware merges small Parquet files, prioritising the partitions queries actually scan.
+- **Small-file compaction:** a middleware merges small Parquet files, prioritising the datasets queries actually read.
 - **Consistency:** every change is a snapshot in a PostgreSQL catalog; running queries keep their snapshot while compaction commits.
 
 Data flows through three layers: `bronze/` (raw copy of each item), `silver/` (typed Parquet, rebuildable from bronze) and `gold/` (curated tables materialized from SQL).
