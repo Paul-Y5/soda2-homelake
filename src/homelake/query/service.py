@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import duckdb
+import pyarrow as pa
 
 from homelake.catalog import Catalog
 from homelake.config import settings
@@ -50,19 +51,34 @@ def scanned_partitions(
     before its size. A dataset whose files were only opened (count(*) answered from the
     footers) counts the partitions it opened: the query still paid one open per file.
     """
+    urls = list(files)
+    con.register(
+        "_hl_files",
+        pa.table(
+            {
+                "url": urls,
+                "ds": [files[u][0] for u in urls],
+                "part": [files[u][1] for u in urls],
+                "size": [files[u][2] for u in urls],
+            }
+        ),
+    )
+    # Aggregated in DuckDB: a scan of 10k files logs tens of thousands of entries.
+    rows = con.execute(
+        "SELECT f.ds, f.part, bool_or(l.op = 'READ' AND l.pos + l.bytes < f.size) "
+        "FROM (SELECT message->>'path' AS path, message->>'op' AS op, "
+        "      TRY_CAST(message->>'pos' AS BIGINT) AS pos, "
+        "      TRY_CAST(message->>'bytes' AS BIGINT) AS bytes "
+        "      FROM duckdb_logs WHERE type = 'FileSystem') l "
+        "JOIN _hl_files f ON f.url = l.path GROUP BY ALL"
+    ).fetchall()
+    con.unregister("_hl_files")
     data: dict[str, set[str]] = {}
     opened: dict[str, set[str]] = {}
-    for (message,) in con.execute(
-        "SELECT message FROM duckdb_logs WHERE type = 'FileSystem'"
-    ).fetchall():
-        entry = json.loads(message)
-        hit = files.get(entry.get("path"))
-        if hit is None:
-            continue
-        ds, partition, size = hit
-        opened.setdefault(ds, set()).add(partition)
-        if entry.get("op") == "READ" and int(entry["pos"]) + int(entry["bytes"]) < size:
-            data.setdefault(ds, set()).add(partition)
+    for ds, part, read in rows:
+        opened.setdefault(ds, set()).add(part)
+        if read:
+            data.setdefault(ds, set()).add(part)
     return {ds: data.get(ds) or parts for ds, parts in opened.items()}
 
 
