@@ -65,9 +65,17 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 **Two modes.** In `ingest` mode, items are copied into the lake and versioned; queries read Parquet and can use time travel (`FROM ds AS OF 42` or `--as-of ds=42`). In `federate` mode the source is read in place on every query: always fresh, but each query pays the source's cost.
 
-**Updates.** Files are immutable, so a changed item (new fingerprint; for PostgreSQL, row count and newest `xmin`) is re-ingested as one `replace` snapshot: its new files, minus the rows its earlier ingestions wrote, found by their hidden ingest id. Files that compaction mixed with other rows are rewritten without them. An item deleted at the source commits a `delete` snapshot that drops its rows the same way. Older snapshots keep the old rows for time travel, and `rebuild` replays only live items.
+**Updates.** Files are immutable, so a changed item (new fingerprint; for PostgreSQL, row count and newest `xmin`) is re-ingested as one `replace` snapshot: its new files, minus the rows its earlier ingestions wrote, found by their hidden ingest id. Files that compaction mixed with other rows are rewritten without them. An item deleted at the source commits a `delete` snapshot that drops its rows the same way. Older snapshots keep the old rows for time travel, and `rebuild` replays only live items (Figure 2).
 
-**Adaptive modes.** An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Each query that reads native data counts one decayed read. At N reads, `homelake promote` (or the monitor) converts the dataset under the same name, so the same SQL now reads Parquet. N follows ski rental: convert once the extra cost of native reads equals one conversion, E1's break-even (3 to 6), so N = 4 by default.
+![Ingestion flow](flow_ingest.png)
+
+*Figure 2. Ingesting one source item.*
+
+**Adaptive modes.** An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Native reads are counted with decay; at N the monitor or `homelake promote` converts the dataset to Parquet under the same name (Figure 3). N follows ski rental: convert once the extra cost of native reads equals one conversion, E1's break-even (3 to 6), so N = 4 by default.
+
+![Adaptive modes](flow_adaptive.png)
+
+*Figure 3. Promotion of an `auto` or `lazy` dataset.*
 
 **Query service.** HomeLake parses each query to find the tables it references and prepares only those, so an API is not called by a query that does not read it. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends, and the read is recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with `UNION ALL BY NAME`. A failing source is skipped and reported.
 
@@ -97,9 +105,13 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Bin packing and budget.** Small files of each partition are packed by first-fit decreasing into bins of the target size (128 MB by default). All bins compete for one per-cycle budget of input bytes: the highest-scoring run first, the rest wait.
 
-**Snapshot isolation.** A compaction writes its outputs into `silver/`, outside any snapshot, and then commits one transaction: new snapshot = base files − inputs + outputs, guarded by a compare-and-swap on the dataset's current snapshot. If an ingestion committed in between, the compaction rebases onto the new snapshot as long as all its inputs are still live; otherwise it deletes its outputs and retries next cycle. It never overwrites newer data, and running queries keep their pinned snapshot.
+**Snapshot isolation.** A compaction writes its outputs into `silver/`, outside any snapshot, and then commits one transaction: new snapshot = base files − inputs + outputs, guarded by a compare-and-swap on the dataset's current snapshot. If an ingestion committed in between, the compaction rebases onto the new snapshot as long as all its inputs are still live; otherwise it deletes its outputs and retries next cycle.
 
-**Leases and garbage collection.** A query reads its snapshot's file list and takes a lease on it in one transaction, so no deletion can fall in between. Removed files are not deleted at commit time. The garbage collector deletes a file only when its removal is older than a retention period and no live lease pins a snapshot that contains it. It also removes orphans (files of a crashed writer, never committed), but only after one hour, because E4 showed that a younger "orphan" may be the output of a compaction not yet committed. Bronze is never collected.
+**Leases and garbage collection.** A query reads its snapshot's file list and takes a lease on it in one transaction, so no deletion can fall in between. The garbage collector deletes a removed file only after a retention period, and only if no live lease pins a snapshot containing it (Figure 4). It also removes orphans (files of a crashed writer, never committed), but only after one hour, because E4 showed that a younger "orphan" may be the output of a compaction not yet committed. Bronze is never collected.
+
+![Snapshot isolation](flow_consistency.png)
+
+*Figure 4. A query keeps snapshot 7 while compaction commits 8.*
 
 ## 7. Experimental Evaluation
 
@@ -109,7 +121,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Nine formats, one query.** A smart home with one source per format (readings JSON, devices CSV, tariffs Parquet, owners PostgreSQL, rooms Excel, alerts XML, maintenance Avro, firmware ORC, manuals PDF) was queried by a single SQL statement joining all nine. Federated and ingested runs returned the same 40 rows: 160 ms federated against 93 ms ingested (median of 30), with 0.37 s to ingest all nine.
 
-**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 3, Figure 2). Results were identical in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly over Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
+**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 3, Figure 5). Results were identical in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly over Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
 
 | Readings | Federated | Ingested | Speed-up | Ingest (once) | Break-even |
 |---|---|---|---|---|---|
@@ -122,7 +134,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 ![E1 scale](../experiments/results/figures/e1_scale.png)
 
-*Figure 2. E1: latency of the four-source join as data grows.*
+*Figure 5. E1: latency of the four-source join as data grows.*
 
 APIs were left out of the benchmark because network latency is not reproducible.
 
@@ -132,27 +144,27 @@ One dataset received ten Parquet batches of 10,000 rows: the first created the s
 
 ### 7.3 E3: Small Files
 
-**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 3). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 963 ms to 35–43 ms end to end (DuckDB execution alone: 595 to 3–7 ms). The remaining ~35 ms are fixed costs (catalog read, lease, views), so beyond a few files per partition the target size hardly matters here.
+**Target-size sweep.** A lake of 10,000 files (4.1 KB each, 39.8 MB, four partitions) was compacted with target sizes from 1 MB to 128 MB (Figure 6). With 16 MB or more, the files became 4 (one per partition) and the lake shrank to 23.7 MB. Locally, compaction took about 2 s and a full scan dropped from 963 ms to 35–43 ms end to end (DuckDB execution alone: 595 to 3–7 ms). The remaining ~35 ms are fixed costs (catalog read, lease, views), so beyond a few files per partition the target size hardly matters here.
 
 ![E3 target-size sweep](../experiments/results/figures/e3_sweep.png)
 
-*Figure 3. E3: file count and full-scan latency (end to end and DuckDB execution only) per target size.*
+*Figure 6. E3: file count and full-scan latency (end to end and DuckDB execution only) per target size.*
 
-**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 4): the scan took 4,969 ms, five times the local time, and compaction (7–9 s) brought it to 66–93 ms, 53–75× faster.
+**On S3.** On RustFS small files hurt more, since every file costs separate HTTP requests (Figure 7): the scan took 4,969 ms, five times the local time, and compaction (7–9 s) brought it to 66–93 ms, 53–75× faster.
 
 ![E3 local vs S3](../experiments/results/figures/e3_local_vs_s3.png)
 
-*Figure 4. E3: full scan before and after compaction (128 MB target), local folder vs S3.*
+*Figure 7. E3: full scan before and after compaction (128 MB target), local folder vs S3.*
 
-**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 5). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 514 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 517 ms to 33 ms (16×; on S3, from 2,341 to 79 ms).
+**Policy under a budget.** Two datasets, `hot` (5,000 small files, queried) and `cold` (5,500 small files, never queried), shared a budget of 21 MB, enough for about half the bytes (Figure 8). The baseline picked `cold`, which has more small files, leaving the queried data untouched (hot scan 514 ms). The workload-aware score compacted `hot` to 4 files and its scan dropped from 517 ms to 33 ms (16×; on S3, from 2,341 to 79 ms).
 
 ![E3 policy comparison](../experiments/results/figures/e3_policy.png)
 
-*Figure 5. E3: baseline vs workload-aware policy under the same budget.*
+*Figure 8. E3: baseline vs workload-aware policy under the same budget.*
 
 ### 7.4 E4: Consistency during Compaction
 
-Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 120 s, starting from 2,000 small files (Table 4, Figure 6). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
+Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 120 s, starting from 2,000 small files (Table 4, Figure 9). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
 
 | Storage | Mode | Queries | Errors | Compactions | p50 / p95 |
 |---|---|---|---|---|---|
@@ -169,23 +181,23 @@ A longer run exposed a race: the lease was taken after reading the file list, so
 
 ![E4 timeline](../experiments/results/figures/e4_timeline.png)
 
-*Figure 6. E4: query latency and errors over time, with and without leases (local storage).*
+*Figure 9. E4: query latency and errors over time, with and without leases (local storage).*
 
 ### 7.5 E5: When to Convert
 
-One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4). Figure 7 shows the cumulative time (conversion plus queries). Native pays about 340 ms per hot query and ends at 7.8 s. `auto` converts the hot dataset at the fourth read (0.95 s), then queries Parquet at about 40 ms and ends at 3.9 s, within 5 % of eager (3.7 s) without converting the cold datasets. `lazy` also pays the bronze copy (1.2 s) and ends at 5.3 s, in exchange for snapshots and schema checks before promotion. Adaptive conversion halves the cost of staying native and would beat eager with more cold data.
+One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4). Figure 10 shows the cumulative time (conversion plus queries). Native pays about 340 ms per hot query and ends at 7.8 s. `auto` converts the hot dataset at the fourth read (0.95 s), then queries Parquet at about 40 ms and ends at 3.9 s, within 5 % of eager (3.7 s) without converting the cold datasets. `lazy` also pays the bronze copy (1.2 s) and ends at 5.3 s, in exchange for snapshots and schema checks before promotion. Adaptive conversion halves the cost of staying native and would beat eager with more cold data.
 
 ![E5 adaptive](../experiments/results/figures/e5_adaptive.png)
 
-*Figure 7. E5: median cumulative time per strategy over five runs (band: min to max); dots mark promotions, dotted lines the cold reads.*
+*Figure 10. E5: median cumulative time per strategy over five runs (band: min to max); dots mark promotions, dotted lines the cold reads.*
 
 ### 7.6 E6: Compaction vs DuckLake
 
-E3's 10,000 small files (not partitioned) were registered 100 per snapshot in HomeLake and DuckLake [11], both with PostgreSQL catalogs, and compacted to 128 MB (Figure 8). Both reached one file; DuckLake's `merge_adjacent_files` took 2.1 s, our compactor 3.1 s. Before compaction a point lookup took 31 ms on DuckLake but 1,458 ms on HomeLake, likely because DuckLake skips files by the min/max statistics in its catalog, while our view opens every footer. After compaction, execution took 7–24 ms in HomeLake and 24–30 ms in DuckLake, but DuckLake's figure includes reading its catalog, which our session pays while it is prepared (a full scan takes 87 ms end to end). Our compaction is on par with DuckLake's; the gap is pruning files before reading them.
+E3's 10,000 small files (not partitioned) were registered 100 per snapshot in HomeLake and DuckLake [11], both with PostgreSQL catalogs, and compacted to 128 MB (Figure 11). Both reached one file; DuckLake's `merge_adjacent_files` took 2.1 s, our compactor 3.1 s. Before compaction a point lookup took 31 ms on DuckLake but 1,458 ms on HomeLake, likely because DuckLake skips files by the min/max statistics in its catalog, while our view opens every footer. After compaction, execution took 7–24 ms in HomeLake and 24–30 ms in DuckLake, but DuckLake's figure includes reading its catalog, which our session pays while it is prepared (a full scan takes 87 ms end to end). Our compaction is on par with DuckLake's; the gap is pruning files before reading them.
 
 ![E6 DuckLake](../experiments/results/figures/e6_ducklake.png)
 
-*Figure 8. E6: query execution before and after compaction, HomeLake vs DuckLake.*
+*Figure 11. E6: query execution before and after compaction, HomeLake vs DuckLake.*
 
 ### 7.7 Discussion and Threats to Validity
 
