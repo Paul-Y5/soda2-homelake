@@ -4,9 +4,9 @@ One script per requirement (E1–E4). Each writes a CSV to `experiments/results/
 
 | ID | Script | Requirement | Measures | Compare against |
 |---|---|---|---|---|
-| E1 | `e1_unified_sql.py` | Unified SQL | One query over 9 source formats; 4-source join latency as data grows | federated vs ingested (idea #7) |
+| E1 | `e1_unified_sql.py` | Unified SQL | One query over 9 source formats; 4-source join latency as data grows | federated vs ingested |
 | E2 | `e2_schema_evolution.py` | Schema evolution | Inject each change class; queries still pass; breaking change quarantined | — |
-| E3 | `e3_small_files.py` | Compaction | 10k small files: file count, query latency before/after; target-size sweep | FFD vs concat (#3); naive vs workload-aware policy (#2) |
+| E3 | `e3_small_files.py` | Compaction | 10k small files: file count, query latency before/after; target-size sweep | baseline vs workload-aware policy |
 | E4 | `e4_consistency.py` | Consistency | Query loop during compaction: errors, result equality | — |
 | E5 | *future work* | Compaction | E3 workload on DuckLake (`ducklake_merge_adjacent_files`) | our compactor |
 
@@ -27,11 +27,11 @@ uv run homelake ingest events && uv run homelake history events   # v2 adds batt
 ## Running
 
 Postgres must be up (`docker compose up -d`). Experiments use their own catalog
-databases (`homelake_exp`, `homelake_exp_e4`) and lakes under `data/exp/`, so they never
+databases (`homelake_exp`, `homelake_exp_e1`, `homelake_exp_e2`, `homelake_exp_e4`) and lakes under `data/exp/`, so they never
 touch the `homelake` catalog. Small-file templates are generated once and cached.
 
 ```bash
-uv run python experiments/e1_unified_sql.py              # 9 formats + scale up to 5M rows
+uv run python experiments/e1_unified_sql.py --sizes 10000,100000,1000000,5000000 --repeats 30   # report run
 uv run python experiments/e2_schema_evolution.py         # one batch per change kind, ~1 s
 uv run python experiments/e3_small_files.py              # ~10k files: sweep + policy
 uv run python experiments/e4_consistency.py              # 120 s with leases, 120 s without
@@ -43,7 +43,7 @@ With `STORE=s3` the lakes live in RustFS instead of `data/exp/`, one bucket per 
 so they sit next to the local ones:
 
 ```bash
-STORE=s3 uv run python experiments/e3_small_files.py --files 1000
+STORE=s3 uv run python experiments/e3_small_files.py
 STORE=s3 uv run python experiments/e4_consistency.py
 ```
 
@@ -58,9 +58,10 @@ STORE=s3 uv run python experiments/e4_consistency.py
 - **E2:** one dataset fed by Parquet batches, each injecting one change (same, narrower
   type, add, widen, reorder, drop, rename, incompatible type, typed -> text). After each
   batch: decision vs expected, schema version, visible rows, three queries written for
-  v1, and time travel to the first snapshot (must be unchanged).
+  v1 (each must return exactly the rows computed in Python from the committed batches),
+  and time travel to the first snapshot (must be unchanged).
 - **E3 sweep:** one lake of N small files (4 partitions), compacted with each target size.
-  Reports files, compaction time and median latency of 4 queries. `*_ms` is end to end
+  Reports files, compaction time (CSV only, not plotted) and median latency of 4 queries. `*_ms` is end to end
   (catalog read, lease, view over the snapshot's files, execution); `scan_exec_ms` is
   execution only. A check query proves compaction kept exactly the same rows.
 - **E3 policy:** two datasets, `hot` (queried) and `cold` (never queried, 10% more small
@@ -71,7 +72,7 @@ STORE=s3 uv run python experiments/e4_consistency.py
   one session agree. The `no-leases` mode disables read leases to show what they prevent.
   If any thread dies, the run fails and writes no results.
 
-Figures for the report (PNG 300 dpi + PDF) from the CSVs:
+Figures for the report (PNG, 300 dpi) from the CSVs; `e3_before_after.png` is not in the report (spare, e.g. for slides):
 
 ```bash
 uv run --extra experiments python experiments/plots.py   # -> experiments/results/figures/
