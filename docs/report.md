@@ -20,7 +20,7 @@ The lakehouse architecture [1, 2] keeps data in open columnar files on cheap sto
 
 We focus on data management around the query engine, not raw query speed: DuckDB [8] executes the SQL.
 
-**Contributions.** (i) Connectors and four access modes per source: federated, ingested, and two adaptive ones that convert once reads pay for it. (ii) A schema inspector with nine change classes and a policy that accepts, evolves or quarantines. (iii) A compaction middleware that scores partitions by small files and recent reads, bin-packs under an I/O budget, and commits with optimistic concurrency. (iv) Snapshot isolation with read leases and a garbage collector that never removes a file a running query can reach. (v) Six experiments: one per requirement, one on when to convert, one against DuckLake.
+**Contributions.** (i) Connectors and four access modes per source: federated, ingested, and two adaptive ones that convert once reads pay for it. (ii) A schema inspector with nine change classes and a policy that accepts, evolves or quarantines. (iii) A compaction middleware that scores partitions by small files and recent reads, bin-packs under an I/O budget, and commits with optimistic concurrency. (iv) Snapshot isolation with read leases and a garbage collector that never removes a file a running query can reach. (v) Six experiments: four on the three requirements, one on when to convert, one against DuckLake.
 
 ## 2. Background and Related Work
 
