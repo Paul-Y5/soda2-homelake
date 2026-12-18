@@ -58,14 +58,14 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 ## 4. Unified SQL over Heterogeneous Sources
 
-**Connectors.** Each source has a kind, a URI and a mode. A connector implements `discover()`, returning items with a fingerprint (modification time and size, or ETag and size on S3), and `relation()`, returning a DuckDB relation for one item.
+**Connectors.** Each source has a kind, a URI and a mode. A connector implements `discover()`, returning items with a fingerprint (modification time and size, or ETag and size on S3), and `relation()`, returning a DuckDB relation for one item. `homelake monitor` ingests new items: local folders on file events (watchdog), S3 and APIs by polling.
 
 | Source | Reader |
 |---|---|
 | CSV, JSON, Parquet, Avro, Excel | DuckDB readers (Avro and Excel through extensions installed on first use) |
 | PostgreSQL | DuckDB `postgres` scanner (ATTACH, read-only) |
 | XML, ORC | Python adapters (`xml.etree`, `pyarrow.orc`) to Arrow |
-| PDF | one row per page: `(file, page, text)` |
+| PDF | one row per page `(file, page, text)`, or per table row (`tables = true`, pdfplumber) |
 | REST / JSON API | `httpx` to Arrow |
 | Any file kind on S3 | `s3://bucket/pattern` URIs |
 
@@ -75,7 +75,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 **Adaptive modes.** An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Each query that reads native data counts one decayed read. At N reads, `homelake promote` (or the monitor) converts the dataset under the same name, so the same SQL now reads Parquet. N follows ski rental: convert once the extra cost of native reads equals one conversion, which is E1's break-even (3 to 6), so N defaults to 4.
 
-**Query service.** HomeLake parses each query to find the tables it references and prepares only those, so an API is not called by a query that does not read it. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends, and the read is recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with `UNION ALL BY NAME`. A failing source is skipped and reported.
+**Query service.** HomeLake parses each query to find the tables it references and prepares only those, so an API is not called by a query that does not read it. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends, and the partitions the query scans are recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with `UNION ALL BY NAME`. A failing source is skipped and reported.
 
 ## 5. Schema Evolution
 
@@ -99,7 +99,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Problem.** Each ingestion commit creates at least one file per partition, so frequent small batches produce thousands of tiny files, each adding open, metadata and footer costs to a scan.
 
-**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` is a read count stored per partition and decayed with a one-hour half-life. A query counts as a read of every partition of each dataset it references, so the score separates hot datasets from cold ones, not partitions within one. The logarithm keeps one hot partition from starving the rest.
+**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` is a read count stored per partition and decayed with a one-hour half-life. After each query, DuckDB's file log shows which files had data read, not only their footer; each of their partitions counts one read, so a query filtered on the partition column warms only its partitions. This costs about 20 % on a scan of 10,000 uncompacted files and is negligible once compacted. The logarithm keeps one hot partition from starving the rest.
 
 **Bin packing and budget.** Small files of each partition are packed by first-fit decreasing into bins of the target size (128 MB by default). All bins compete for one per-cycle budget of input bytes: the highest-scoring run first, the rest wait.
 
@@ -191,9 +191,10 @@ Data is synthetic and runs are on one machine, so absolute numbers do not transf
 
 ## 8. Limitations and Future Work
 
+- Updates: datasets are append-only; there is no row-level UPDATE, DELETE or MERGE.
 - Schema: renames are detected as drop plus add; one policy for all datasets; BIGINT to DOUBLE may lose precision above 2^53.
-- Compaction: fixed target size; reads counted per dataset, not per partition scanned.
-- Sources: the monitor polls; PostgreSQL has no change fingerprint or incremental ingestion; PDF tables are not extracted.
+- Compaction: fixed target size; read tracking adds about 20 % to queries over many small files; a gold refresh counts every partition of its inputs.
+- Sources: S3 and APIs are polled (local folders use file events); PostgreSQL has no change fingerprint or incremental ingestion; PDF tables need ruling lines, and their cells stay text.
 - Adaptive modes: N is fixed per source kind, not estimated per source; a promoted dataset never returns to native; `auto` has no snapshots or schema checks before promotion.
 - Gold: each refresh recomputes the whole result; refresh order between dependent gold tables is not managed.
 - Platform: the Studio is localhost-only; time travel is a query option, not `AS OF` syntax; no measured comparison with DuckLake.
@@ -227,7 +228,7 @@ HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL cat
 | `homelake init` | create the catalog tables |
 | `homelake sources`, `source add NAME URI`, `source remove NAME` | list, declare and delete sources in `homelake.toml` |
 | `homelake ingest [SOURCE]` | one ingestion pass (new or changed items only) |
-| `homelake monitor` | ingest new or changed items as they appear |
+| `homelake monitor` | ingest new or changed items as they appear (local folders on file events) |
 | `homelake sql "SELECT …" [--as-of DS=N]` | unified SQL, optionally over earlier snapshots |
 | `homelake shell` | interactive SQL |
 | `homelake history DATASET` | schema versions and snapshots |
