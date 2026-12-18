@@ -28,15 +28,18 @@ Each source is ingested or federated, as declared in `homelake.toml`; E1 measure
 | **Compaction** | Compactor's plan per partition, "Compact now", a background query loop (files, latency, errors) | Compaction without disrupting queries |
 | **Lineage** | A row traced to its silver file, ingestion, bronze copy and source (gold: SQL and inputs) | Provenance |
 
-## 3. Demo script (≈5 min)
+## 3. Demo script (≈7 min)
 
-With the Studio, steps 2–6 use the Ingest, Home, SQL and Catalog tabs, step 7 the Compaction tab; Lineage traces a row at the end.
+With the Studio, steps 2–6 use the Ingest, Home, SQL and Catalog tabs, step 7 the Compaction tab; Lineage traces a row at the end. Step 2 downloads the real data (~20 MB): run it before presenting if the room has no network.
 
 1. `docker compose up -d && homelake init`
 2. `python experiments/datagen.py --real && homelake ingest`: 2 M real readings (CSV), real meter rooms, synthetic tariffs.
 3. Run "Should the water heater run now?" (SQL examples): federated PostgreSQL, Parquet and API joined with ingested CSV. `datagen.py --state` changes the appliance states; the next query sees them without ingesting.
-4. Schema evolution: `events` already went v1 → v2 (`--drift add`: a `battery` column). `datagen.py --files 2 --drift widen --out data/raw/events`, ingest; the Catalog shows v3 (`value` BIGINT → DOUBLE) and old rows still answer.
+4. Schema evolution: `datagen.py && datagen.py --files 2 --drift add`, ingest: `events` v1, then v2 (a `battery` column). `datagen.py --files 2 --drift widen --out data/raw/events`, ingest; the Catalog shows v3 (`value` BIGINT → DOUBLE) and old rows still answer.
 5. Quarantine: `datagen.py --files 1 --drift break --out data/raw/events`, ingest; the file lands in `hl.quarantine` and queries are unaffected.
 6. Time travel: `homelake sql --as-of events=1 "SELECT count(*) FROM events"` (Studio: "As of").
 7. Compaction: `datagen.py --files 2000 --out data/raw/events`, ingest, start the query loop and compact: files drop, errors stay at 0.
 8. Gold: `homelake gold by_room "SELECT room, count(*) AS n FROM events GROUP BY 1"`; ingest more events, then `homelake gold --stale` refreshes it.
+9. Event-driven ingestion: `homelake monitor --interval 120`, then `datagen.py --files 1 --out data/raw/events`: the file is ingested within a second (a watched folder), not after 120 s.
+10. Convert when it pays: `homelake source add daily_auto "data/raw/household-daily/*.parquet" --mode auto`; query it four times (`hl.native_reads` counts), `homelake promote`; the same SQL now reads Parquet (`hl.datasets`: `daily_auto`, silver).
+11. Reads per partition: a source with `--option 'partition_by=["room"]'`; `SELECT avg(value) FROM sensors WHERE room = 'kitchen'` raises only `room=kitchen` in `hl.partition_stats` (the Compaction tab's plan uses it).
