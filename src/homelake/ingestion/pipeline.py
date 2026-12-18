@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import duckdb
 
-from homelake.catalog import Catalog, CommitConflict, LayerChanged
+from homelake.catalog import Catalog, CommitConflict, LayerChanged, ingest_id_of
 from homelake.connectors import Connector, SourceItem, connector_for
 from homelake.models import INGEST_ID, DataFile, Layer, Schema, SourceSpec
 from homelake.schema import decide, diff_schemas
@@ -60,6 +60,10 @@ def ingest_item(
     4. commit: catalog.commit(..., "append"); on CommitConflict retry on top of the new
        snapshot. An append removes nothing, so it cannot really conflict; the file's
        schema_version stays valid because versions are only ever added.
+       An item already ingested from this source (a file rewritten in place) commits
+       a 'replace' instead: the new files plus the removal of the rows its earlier
+       ingestions wrote, found by INGEST_ID (see _drop_rows). Row-level updates of
+       the source thus reach the lake without UPDATE/DELETE on the files.
 
     Ingestion is what *creates* small files. EXPLORE: a write-side
     buffer (micro-batch until N MB or T seconds) and compare "prevent" vs "cure"
@@ -146,7 +150,16 @@ def _ingest_copy(
         # lazy: only while the dataset is still bronze; promoted meanwhile, this item
         # would have no Parquet, so it fails and is ingested again into silver.
         expect = Layer.BRONZE.value if lazy else None
-        snapshot_id = _commit_append(catalog, dataset, files, summary, expect)
+        replaces = [
+            ingest_id_of(sid, s)
+            for sid, s in catalog.ingest_log(dataset)
+            if s.get("source") == spec.name and s.get("item") == item.key
+        ]
+        if replaces:
+            summary["replaces"] = replaces
+            snapshot_id = _commit_replace(con, catalog, store, dataset, files, summary, expect)
+        else:
+            snapshot_id = _commit_append(catalog, dataset, files, summary, expect)
     except BaseException:
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
@@ -260,6 +273,82 @@ def _commit_append(
         except CommitConflict:
             continue
     raise CommitConflict(f"{dataset}: gave up after {MAX_COMMIT_ATTEMPTS} attempts")
+
+
+def _commit_replace(
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    dataset: str,
+    files: list[DataFile],
+    summary: dict,
+    expect_layer: str | None = None,
+) -> int:
+    """Commit `files` and drop the rows of the ingestions in summary["replaces"].
+
+    Copy-on-write: on a conflict (a compaction moved those rows meanwhile) the
+    rewrite is redone on top of the new snapshot."""
+    for _ in range(MAX_COMMIT_ATTEMPTS):
+        base = catalog.current_snapshot_id(dataset)
+        remove, rewritten = _drop_rows(con, catalog, store, dataset, base, summary["replaces"])
+        try:
+            return catalog.commit(
+                dataset,
+                base,
+                "replace",
+                add=files + rewritten,
+                remove=remove,
+                summary=summary,
+                expect_layer=expect_layer,
+            )
+        except CommitConflict as e:
+            store.delete([f.path for f in rewritten])
+            if isinstance(e, LayerChanged):
+                raise
+        except BaseException:
+            store.delete([f.path for f in rewritten])
+            raise
+    raise CommitConflict(f"{dataset}: gave up after {MAX_COMMIT_ATTEMPTS} attempts")
+
+
+def _drop_rows(
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    dataset: str,
+    base: int,
+    ingest_ids: list[str],
+) -> tuple[list[str], list[DataFile]]:
+    """Files of snapshot `base` holding rows of `ingest_ids`: (paths to remove, rewrites
+    of those files without the rows). A file with only such rows is just removed.
+    A lazy dataset has no files: its bronze copies drop out via Catalog.ingest_log."""
+    live = {store.url(f.path): f for f in catalog.snapshot(dataset, base).files}
+    if not live:
+        return [], []
+    rel = con.read_parquet(list(live), union_by_name=True, filename=True)
+    if INGEST_ID not in rel.columns:  # only files from before ingest ids
+        return [], []
+    ids = ", ".join("'" + i.replace("'", "''") + "'" for i in ingest_ids)
+    old = f"{INGEST_ID} IN ({ids})"
+    hits = rel.query(
+        "_live",
+        f"SELECT filename, count(*) FILTER ({old}) = count(*) FROM _live "
+        f"GROUP BY filename HAVING count(*) FILTER ({old}) > 0",
+    ).fetchall()
+    version, schema = catalog.current_schema(dataset)
+    partition_by = catalog.partition_by(dataset)
+    rewritten: list[DataFile] = []
+    try:
+        for url, only_old in hits:
+            if not only_old:
+                keep = con.read_parquet(url).filter(f"{INGEST_ID} IS NULL OR NOT ({old})")
+                rewritten += write_files(
+                    con, store, dataset, keep, dict(schema), partition_by, version
+                )
+    except BaseException:
+        store.delete([f.path for f in rewritten])
+        raise
+    return [live[url].path for url, _ in hits], rewritten
 
 
 @dataclass
