@@ -399,3 +399,18 @@ def test_compaction_and_gc_right_after_the_file_list_is_read(lake, monkeypatch, 
     else:
         assert len(why(catalog, store, "ev", "true").origins) == 2
     assert raced and len(collect(catalog, store, 0).tombstoned) == 2  # released: now they go
+
+
+@pytest.mark.integration
+def test_replace_rewrites_compacted_files_and_survives_rebuild(lake):
+    """A changed item's old rows go even after compaction mixed them with others."""
+    ingest, rows, catalog, store = lake
+    ingest("a.csv", "id,v\n1,1.0\n2,2.0\n")
+    ingest("b.csv", "id,v\n9,9.0\n")
+    compactor(catalog, store).compact("ev")  # one file: rows of a and b
+    ingest("a.csv", "id,v\n1,1.5\n3,3.0\n")  # a.csv rewritten at the source
+    assert rows() == [(1, 1.5), (3, 3.0), (9, 9.0)]
+    assert catalog.snapshot_log("ev")[4][0] == "replace"
+    assert rows(3) == [(1, 1.0), (2, 2.0), (9, 9.0)]  # time travel still sees the old rows
+    pipeline.rebuild(duckdb.connect(), catalog, store, "ev")  # replays a's new copy only
+    assert rows() == [(1, 1.5), (3, 3.0), (9, 9.0)]

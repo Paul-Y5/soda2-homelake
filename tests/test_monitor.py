@@ -1,10 +1,13 @@
 """Monitor: polls the config's sources and ingests what is new, one bad source at a time."""
 
+import os
+
 import pytest
 
 from homelake.ingestion.monitor import Monitor
 from homelake.models import SourceSpec
 from homelake.platform.sources import load_sources
+from homelake.query import QueryService
 from homelake.storage import LocalStore
 
 pytestmark = pytest.mark.integration
@@ -96,3 +99,17 @@ def test_file_events_make_a_local_source_due_at_once(catalog, tmp_path):
         assert monitor.poll_once(now=2) == []  # handled: no longer due
     finally:
         monitor.close()
+
+
+def test_a_rewritten_file_replaces_its_rows(setup, tmp_path):
+    """A changed file is re-ingested in place of its old rows, not appended twice."""
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n2\n")
+    (raw / "b.csv").write_text("id\n9\n")
+    monitor.poll_once(now=0)
+    (raw / "a.csv").write_text("id\n1\n3\n")
+    os.utime(raw / "a.csv", (1, 1))  # a new fingerprint, even on a coarse mtime clock
+    monitor.poll_once(now=10)
+    qs = QueryService(catalog, LocalStore(str(tmp_path / "lake")), [])
+    ids = qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist()
+    assert ids == [1, 3, 9]
