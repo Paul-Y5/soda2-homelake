@@ -211,6 +211,7 @@ def run_both(args, cat, names, readings, sql) -> dict:
         "speedup": round(fed_ms / ing_ms, 1),
         "ingest_s": round(ingest_s, 2),
         "breakeven_queries": math.ceil(ingest_s * 1000 / saved) if saved > 0 else None,
+        "repeats": args.repeats,
     }
 
 

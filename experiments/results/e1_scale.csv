@@ -1,5 +1,5 @@
-readings,sources,result_rows,same_result,federated_ms,ingested_ms,speedup,ingest_s,breakeven_queries
-10000,4,20,True,146.0,77.3,1.9,0.37,6
-100000,4,20,True,241.5,94.3,2.6,0.57,4
-1000000,4,20,True,463.4,129.7,3.6,1.13,4
-5000000,4,20,True,902.0,243.2,3.7,2.11,4
+readings,sources,result_rows,same_result,federated_ms,ingested_ms,speedup,ingest_s,breakeven_queries,repeats
+10000,4,20,True,100.1,55.6,1.8,0.25,6,30
+100000,4,20,True,173.2,60.1,2.9,0.43,4,30
+1000000,4,20,True,432.2,98.0,4.4,0.99,3,30
+5000000,4,20,True,826.9,217.8,3.8,2.14,4,30

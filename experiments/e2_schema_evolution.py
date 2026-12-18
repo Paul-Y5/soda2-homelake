@@ -18,7 +18,8 @@ what we injected, not a CSV sniffer's guess). Each batch injects one change:
   to_text       value VARCHAR                           -> quarantine (sum(value) would break)
 
 After every batch: the decision, schema version, visible rows (quarantined batches add
-none), each v1 query (ok / error), and time travel to the first snapshot (must still
+none), each v1 query (ok = runs and returns exactly the rows computed in Python from the
+committed batches), and time travel to the first snapshot (must still
 return exactly what it returned then).
 
 Writes experiments/results/e2_schema.csv.
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import time
+from datetime import datetime, timedelta
 
 import common
 import duckdb
@@ -70,12 +72,34 @@ def scalar(qs: QueryService, sql: str):
     return qs.sql(sql).columns[0][0].as_py()
 
 
-def run_query(qs: QueryService, sql: str, as_of=None) -> tuple[bool, str]:
+def run_query(qs: QueryService, sql: str, expected) -> tuple[bool, str]:
+    """Run a v1 query and compare its rows (as tuples) with the expected ones."""
     try:
-        qs.sql(sql, as_of)
-        return True, ""
+        got = [tuple(r.values()) for r in qs.sql(sql).to_pylist()]
     except duckdb.Error as e:
         return False, f"{type(e).__name__}: {str(e).splitlines()[0][:90]}"
+    if sorted(got, key=repr) != sorted(expected, key=repr):
+        return False, f"wrong result: got {got[:3]}..., expected {expected[:3]}..."
+    return True, ""
+
+
+def expected_v1(committed: list[tuple[int, list[str]]], n_rows: int) -> dict[str, list]:
+    """What each v1 query must return, computed in Python from the batches that were
+    committed (start row, columns). A batch without `device` (rename) shows NULL."""
+    sums: dict[str | None, int] = {}
+    count, last = 0, None
+    for lo, cols in committed:
+        has_device = any(c.endswith(" AS device") for c in cols)
+        for i in range(lo, lo + n_rows):
+            key = f"dev-{i % 10}" if has_device else None
+            sums[key] = sums.get(key, 0) + i % 100
+        count += n_rows
+        last = max(last or 0, lo + n_rows - 1)
+    return {
+        "q_count": [(count,)],
+        "q_sum_by_device": list(sums.items()),
+        "q_latest": [(datetime(2026, 1, 1) + timedelta(minutes=last),)],
+    }
 
 
 def main() -> None:
@@ -94,6 +118,7 @@ def main() -> None:
     con = connect(s3=uses_s3(store.location))
 
     rows, visible, first_snap, first_result = [], 0, None, None
+    committed: list[tuple[int, list[str]]] = []
     for n, (step, (expected, cols)) in enumerate(STEPS.items()):
         lo = n * args.rows
         path = src / f"{n:02d}-{step}.parquet"
@@ -105,13 +130,16 @@ def main() -> None:
         res = ingest_item(con, cat, store, conn, "sensor", SourceItem(str(path), ""))
         ingest_ms = (time.perf_counter() - t0) * 1000
         visible += res.rows
+        if res.decision.value != "quarantine":
+            committed.append((lo, cols))
+        expected_rows = expected_v1(committed, args.rows)
 
         version, schema = cat.current_schema("sensor")
         if first_snap is None:
             first_snap = res.snapshot_id
             first_result = qs.sql(TIME_TRAVEL).to_pylist()
         count = scalar(qs, "SELECT count(*) FROM sensor")
-        checks = {name: run_query(qs, sql) for name, sql in V1_QUERIES.items()}
+        checks = {name: run_query(qs, sql, expected_rows[name]) for name, sql in V1_QUERIES.items()}
         travel = qs.sql(TIME_TRAVEL, as_of={"sensor": first_snap}).to_pylist()
         quarantined = scalar(qs, "SELECT count(*) FROM hl.quarantine")
         rows.append(

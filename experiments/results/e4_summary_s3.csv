@@ -1,3 +1,3 @@
 mode,seconds,readers,hold_ms,queries,errors,error_rate_pct,appends,compactions,compact_conflicts,files_compacted,gc_deleted,files_start,files_end,p50_ms,p95_ms,first10pct_ms,last10pct_ms,first_error
-leases,120.0,4,100,1121,0,0.0,71,71,0,2341,2336,2000,14,364.8,575.9,746.5,365.7,
-no-leases,120.0,4,100,1327,27,2.03,45,45,0,2208,2203,2000,17,308.4,437.2,668.9,315.2,HTTPException: HTTP Error: HTTP HEAD error checking 's3://homelake-exp-e4-no-leases/silver/events/room=kitchen/5bb5ab28d49844b79f61490c
+leases,120,4,100,1757,0,0.0,175,167,0,2849,2844,2000,18,237.9,390.5,444.4,269.9,
+no-leases,120,4,100,1737,103,5.93,251,240,0,3230,3230,2000,14,241.2,351.5,502.1,234.6,HTTPException: HTTP Error: HTTP HEAD error checking 's3://homelake-exp-e4-no-leases/silver/events/room=bath/001a1c6ce887492fb845bb45b0a
