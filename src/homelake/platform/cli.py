@@ -504,7 +504,18 @@ def cmd_studio(args) -> int:
 
     app = Path(__file__).with_name("studio.py")
     # localhost only: the SQL editor can read and write files on this machine
-    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.address", "localhost"]
+    # light theme by default (the viewer can still switch it in the app's settings)
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app),
+        "--server.address",
+        "localhost",
+        "--theme.base",
+        "light",
+    ]
     return subprocess.call(cmd, env={**os.environ, "HOMELAKE_CONFIG": args.config})
 
 

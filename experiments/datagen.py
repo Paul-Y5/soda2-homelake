@@ -161,8 +161,8 @@ UCI_CLEAN = """
 METERS = [
     ("kitchen_wh", "kitchen", "dishwasher, oven, microwave"),
     ("laundry_wh", "laundry room", "washing machine, tumble drier, refrigerator, light"),
-    ("climate_wh", "utility", "electric water heater, air conditioner"),
-    ("other_wh", "whole house", "everything not on the three sub-meters"),
+    ("climate_wh", "water heater + AC", "electric water heater, air conditioner"),
+    ("other_wh", "rest of the house", "everything not on the three sub-meters"),
 ]
 
 
