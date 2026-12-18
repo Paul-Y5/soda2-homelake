@@ -207,7 +207,9 @@ class QueryService:
         with the connector that made them (as `homelake rebuild` does). Only the appends
         up to `snapshot_id`, so time travel works too; columns as in that schema."""
         by_source: dict[str, tuple[SourceSpec, list[str]]] = {}
-        for _, s in self.catalog.ingest_log(ds, snapshot_id):
+        for snap, s in self.catalog.ingest_log(ds):
+            if snap > snapshot_id:
+                break
             if not s.get("bronze"):
                 return False  # a database append: no copy to read, the Parquet answers
             spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
