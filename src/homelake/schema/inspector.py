@@ -13,7 +13,7 @@ _WIDENING: dict[str, set[str]] = {
     "TINYINT": {"SMALLINT", "INTEGER", "BIGINT", "DOUBLE"},
     "SMALLINT": {"INTEGER", "BIGINT", "DOUBLE"},
     "INTEGER": {"BIGINT", "DOUBLE"},
-    "BIGINT": {"DOUBLE"},  # EXPLORE: lossy above 2^53 — accept or flag?
+    "BIGINT": {"DOUBLE"},  # exact only up to 2^53: ingestion quarantines larger values
     "FLOAT": {"DOUBLE"},
     "DATE": {"TIMESTAMP"},
 }

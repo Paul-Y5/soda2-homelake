@@ -9,7 +9,7 @@ can be driven step by step from a terminal during the presentation.
     homelake source remove NAME   delete a source declaration
     homelake compact [DATASET]    merge small files (--loop to keep running)
     homelake gc [--dry-run]       delete files no snapshot or reader needs anymore
-    homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
+    homelake sql "SELECT ..."     unified SQL (FROM ds AS OF 42 or --as-of ds=42: time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
     homelake why DATASET "COND"   where matching rows came from (silver, bronze, source; gold: SQL, inputs)
@@ -48,7 +48,7 @@ from homelake.platform.sources import (
     remove_source,
 )
 from homelake.query import QueryService, gold, lineage
-from homelake.query.service import referenced_names
+from homelake.query.service import referenced_names, split_as_of
 from homelake.storage import LocalStore, ObjectStore, connect, make_store, uses_s3
 
 MAX_ROWS = 40
@@ -207,16 +207,27 @@ def cmd_ingest(args) -> int:
     for ds in {s.dataset for s in specs} & set(catalog.datasets()):
         _check_files(catalog, store, ds)
     con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
+    failed = 0
     for spec in specs:
-        ingest_source(
-            con,
-            catalog,
-            store,
-            spec,
-            on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
-            on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
-        )
-    return 0
+        try:
+            ingest_source(
+                con,
+                catalog,
+                store,
+                spec,
+                on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
+                on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
+                on_delete=lambda key, snap: print(f"  deleted ({_deleted(snap)}) {key}"),
+            )
+        except Exception as e:  # noqa: BLE001 - one bad source (API down) must not stop the rest
+            failed += 1
+            first = str(e).splitlines()[0] if str(e) else type(e).__name__
+            print(f"{spec.name}: error: {first}", file=sys.stderr, flush=True)
+    return 1 if failed else 0
+
+
+def _deleted(snapshot_id: int | None) -> str:
+    return f"snapshot {snapshot_id}" if snapshot_id is not None else "nothing live"
 
 
 def cmd_monitor(args) -> int:
@@ -244,6 +255,8 @@ def cmd_monitor(args) -> int:
                 at = time.strftime("%H:%M:%S")
                 if e.error:
                     print(f"{at} {e.source}: {e.error}", file=sys.stderr, flush=True)
+                elif e.deleted:
+                    print(f"{at} {e.source} -> {e.dataset}: deleted {e.item}", flush=True)
                 elif e.result is None:  # a promotion
                     print(f"{at} {e.dataset}: {e.item}", flush=True)
                 else:
@@ -285,9 +298,10 @@ def cmd_source(args) -> int:
 
 def cmd_sql(args) -> int:
     qs = _query_service(args)
-    with qs.session(_parse_as_of(args.as_of), referenced_names(args.query)) as con:
+    query, as_of = split_as_of(args.query, _parse_as_of(args.as_of))
+    with qs.session(as_of, referenced_names(query)) as con:
         _warn_skipped(qs)
-        _run(con, args.query)
+        _run(con, query)
     return 0
 
 

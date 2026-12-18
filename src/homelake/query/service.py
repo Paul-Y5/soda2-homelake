@@ -10,6 +10,7 @@ So a single query can join Parquet + CSV + PostgreSQL + catalog metadata.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -35,6 +36,46 @@ def snapshot_view_sql(name: str, snap: Snapshot, urls: list[str], schema_cols: l
         f'CREATE OR REPLACE TEMP VIEW "{name}" AS '
         f"SELECT {cols} FROM read_parquet([{files}], union_by_name = true)"
     )
+
+
+# FROM/JOIN <dataset> AS OF <snapshot>, or a quoted string literal (skipped as is).
+_AS_OF = re.compile(
+    r"""('(?:[^']|'')*')|\b(from|join)(\s+)("?)(\w+)\4(?:\s+as\s+of\s+(\d+)\b)?""",
+    re.IGNORECASE,
+)
+
+
+def split_as_of(query: str, as_of: dict[str, int] | None = None) -> tuple[str, dict[str, int]]:
+    """Time travel in SQL: `FROM ev AS OF 3` -> (`FROM ev`, {"ev": 3}), merged with an
+    explicit `as_of` (--as-of ev=3). DuckDB has no AS OF clause, so it is cut from the
+    query before parsing and the snapshot is pinned as with --as-of. The session has
+    one view per name, so a dataset read at two snapshots in one query (two AS OF
+    values, or one reference with AS OF and one without) is an error."""
+    pins = dict(as_of or {})
+    clause: set[str] = set()  # pinned by an AS OF in the query
+    plain: set[str] = set()  # referenced without one
+
+    def cut(m: re.Match) -> str:
+        if m.group(1):
+            return m.group(1)
+        ds = m.group(5).lower()
+        if m.group(6) is None:
+            plain.add(ds)
+            return m.group(0)
+        snap = int(m.group(6))
+        if pins.get(ds, snap) != snap:
+            raise ValueError(f"{ds}: pinned to snapshots {pins[ds]} and {snap}")
+        pins[ds] = snap
+        clause.add(ds)
+        return f"{m.group(2)}{m.group(3)}{m.group(4)}{m.group(5)}{m.group(4)}"
+
+    out = _AS_OF.sub(cut, query)
+    if both := sorted(clause & plain):
+        raise ValueError(
+            f"{', '.join(both)}: read both with and without AS OF in one query; "
+            "a query sees one snapshot per dataset"
+        )
+    return out, pins
 
 
 def referenced_names(query: str) -> set[str] | None:
@@ -207,9 +248,7 @@ class QueryService:
         with the connector that made them (as `homelake rebuild` does). Only the appends
         up to `snapshot_id`, so time travel works too; columns as in that schema."""
         by_source: dict[str, tuple[SourceSpec, list[str]]] = {}
-        for snap, s in self.catalog.ingest_log(ds):
-            if snap > snapshot_id:
-                break
+        for _, s in self.catalog.ingest_log(ds, snapshot_id):
             if not s.get("bronze"):
                 return False  # a database append: no copy to read, the Parquet answers
             spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
@@ -302,9 +341,11 @@ class QueryService:
     def sql(self, query: str, as_of: dict[str, int] | None = None):
         """Run a query and return an Arrow table.
 
-        `as_of` pins datasets to older snapshots ({"ds": 42}: time travel).
+        `as_of` pins datasets to older snapshots ({"ds": 42}: time travel), as does
+        `FROM ds AS OF 42` in the query (split_as_of).
         session() records a read of every partition of each referenced dataset
         (per-partition tracking of what the query actually scanned is future work).
         """
+        query, as_of = split_as_of(query, as_of)
         with self.session(as_of, referenced_names(query)) as con:
             return con.sql(query).to_arrow_table()  # drained before the session closes

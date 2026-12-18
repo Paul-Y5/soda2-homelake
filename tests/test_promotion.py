@@ -1,6 +1,7 @@
 """Adaptive materialization: auto and lazy datasets stay native until hot."""
 
 import dataclasses
+import os
 
 import pytest
 
@@ -180,3 +181,37 @@ def test_auto_promotion_failing_midway_keeps_reading_in_place(lake, catalog, cap
     rc, out = _sql(run, capsys, "SELECT sum(kwh) AS total FROM readings")
     assert rc == 0 and "3.0" in out, out
     assert catalog.layer("readings") == "silver"
+
+
+def test_lazy_replaced_item_drops_its_old_bronze_copy(lake, catalog, capsys):
+    run, set_mode, raw = lake
+    set_mode("lazy")
+    run("ingest")  # a.csv: total 2.5
+    first = catalog.current_snapshot_id("readings")
+    (raw / "a.csv").write_text("room,kwh\nkitchen,4.0\n")
+    os.utime(raw / "a.csv", (1, 1))  # a new fingerprint, even on a coarse mtime clock
+    run("ingest")
+    assert "4.0" in _total(run, capsys)  # the new copy only, not 6.5
+    _, out = _sql(run, capsys, "--as-of", f"readings={first}", "SELECT sum(kwh) AS t FROM readings")
+    assert "2.5" in out  # time travel still reads the old copy
+    run("promote")
+    assert "4.0" in _total(run, capsys)  # the rebuild replays the new copy only
+
+
+def test_as_of_clause_in_sql(lake, catalog, capsys):
+    run, set_mode, raw = lake
+    first = _lazy_two_versions(run, set_mode, raw, catalog)
+    rc, out = _sql(run, capsys, f"SELECT sum(kwh) AS total FROM readings AS OF {first}")
+    assert rc == 0 and "2.5" in out, out  # same as --as-of readings=<first>
+
+
+def test_lazy_deleted_item_drops_its_bronze_copy(lake, catalog, capsys):
+    run, set_mode, raw = lake
+    set_mode("lazy")
+    (raw / "b.csv").write_text("room,kwh\nhall,4.0\n")
+    run("ingest")  # total 6.5
+    (raw / "a.csv").unlink()
+    run("ingest")
+    assert "4.0" in _total(run, capsys)
+    run("promote")
+    assert "4.0" in _total(run, capsys)  # the rebuild does not replay a.csv

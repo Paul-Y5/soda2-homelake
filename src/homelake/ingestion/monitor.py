@@ -20,7 +20,7 @@ import duckdb
 
 from homelake.catalog import Catalog
 from homelake.connectors import SourceItem, connector_for
-from homelake.ingestion.pipeline import IngestResult, ingest_item
+from homelake.ingestion.pipeline import IngestResult, delete_item, ingest_item
 from homelake.models import SourceSpec
 from homelake.storage import ObjectStore, connect
 
@@ -46,10 +46,20 @@ def matches(spec: SourceSpec, path: str) -> bool:
     return fnmatch.fnmatch(path, uri) or path in glob.glob(uri, recursive=True)
 
 
-def changed_items(spec: SourceSpec, last_seen: dict[str, str]) -> list[SourceItem]:
-    """Items whose fingerprint differs from the watermark stored in hl.sources.last_seen."""
+def scan(spec: SourceSpec, last_seen: dict[str, str]) -> tuple[list[SourceItem], list[str]]:
+    """(new or changed items, keys of ingested items gone from the source), against
+    the watermark stored in hl.sources.last_seen ({item key: fingerprint}).
+
+    A local folder that does not exist is not read as every file deleted (unmounted
+    disk, renamed folder): nothing is gone until it is back. A failed listing (S3,
+    database down) raises, so it deletes nothing either."""
     items = connector_for(spec).discover()
-    return [i for i in items if last_seen.get(i.key) != i.fingerprint]
+    new = [i for i in items if last_seen.get(i.key) != i.fingerprint]
+    local = spec.kind not in NOT_FILES and not spec.uri.startswith("s3://")
+    if local and watch_dir(spec) is None:
+        return new, []
+    keys = {i.key for i in items}
+    return new, [k for k in last_seen if k not in keys]
 
 
 def ingested_specs(specs: list[SourceSpec], promoted: set[str]) -> list[SourceSpec]:
@@ -69,8 +79,11 @@ def ingest_source(
     spec: SourceSpec,
     on_new: Callable[[SourceSpec, int], None] = lambda spec, n: None,
     on_item: Callable[[SourceItem, IngestResult], None] = lambda item, res: None,
+    on_delete: Callable[[str, int | None], None] = lambda key, snapshot_id: None,
 ) -> list[IngestResult]:
     """Ingest every new or changed item of one source, then advance its watermark.
+    Items gone from the source get a 'delete' snapshot (pipeline.delete_item) and
+    leave the watermark, so a file put back is ingested again.
 
     The watermark moves item by item, after the commit: a crash re-ingests at most
     the item in flight (append is idempotent per item only up to that point).
@@ -78,7 +91,13 @@ def ingest_source(
     options = dict(spec.options)
     partition_by = options.pop("partition_by", None)  # not a reader option
     spec = replace(spec, options=options)
-    new = changed_items(spec, catalog.seen_items(spec.name))
+    new, gone = scan(spec, catalog.seen_items(spec.name))
+    for key in gone:
+        snapshot_id = None
+        if spec.dataset in catalog.datasets():
+            snapshot_id = delete_item(con, catalog, store, spec.dataset, spec.name, key)
+        catalog.forget_seen(spec.name, key)
+        on_delete(key, snapshot_id)
     on_new(spec, len(new))
     connector = connector_for(spec)
     results = []
@@ -98,6 +117,7 @@ class Event:
     item: str = ""
     result: IngestResult | None = None
     error: str | None = None
+    deleted: bool = False  # the item is gone from the source: its rows were dropped
 
 
 class Monitor:
@@ -230,10 +250,13 @@ class Monitor:
         def done(item: SourceItem, res: IngestResult) -> None:
             events.append(Event(spec.name, spec.dataset, item.key, res))
 
+        def gone(key: str, _snapshot_id: int | None) -> None:
+            events.append(Event(spec.name, spec.dataset, key, deleted=True))
+
         try:
             if spec.dataset in self.catalog.datasets():
                 self.check(spec.dataset)
-            ingest_source(self.con, self.catalog, self.store, spec, on_item=done)
+            ingest_source(self.con, self.catalog, self.store, spec, on_item=done, on_delete=gone)
             self.last_error.pop(spec.name, None)
         except Exception as e:  # noqa: BLE001 - a daemon: one bad source must not stop the rest
             events += self._error(spec.name, spec.dataset, e)

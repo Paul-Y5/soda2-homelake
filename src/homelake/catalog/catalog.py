@@ -92,7 +92,9 @@ class Catalog:
             )
 
     def reset(self) -> None:
-        """Empty every catalog table (datasets, history, sources, lake binding)."""
+        """Empty every catalog table (datasets, history, sources, lake binding). Tables
+        a newer version added are created first, so an older catalog resets too."""
+        self.init_schema()
         with self._tx() as cur:
             cur.execute(f"TRUNCATE {ALL_TABLES} RESTART IDENTITY CASCADE")
 
@@ -104,6 +106,14 @@ class Catalog:
             cur.execute("SELECT last_seen FROM hl.sources WHERE name = %s", (source,))
             row = cur.fetchone()
             return (row[0] or {}) if row else {}
+
+    def forget_seen(self, source: str, key: str) -> None:
+        """Drop an item from the watermark (it is gone from the source)."""
+        with self._tx() as cur:
+            cur.execute(
+                "UPDATE hl.sources SET last_seen = last_seen - %s WHERE name = %s",
+                (key, source),
+            )
 
     def mark_seen(self, spec: SourceSpec, key: str, fingerprint: str) -> None:
         with self._tx() as cur:
@@ -397,17 +407,28 @@ class Catalog:
 
         return new
 
-    def ingest_log(self, dataset: str) -> list[tuple[int, dict]]:
-        """(snapshot_id, summary) of every append, oldest first: what was ingested,
-        from which source and where its bronze copy is. `homelake rebuild` replays it."""
+    def ingest_log(self, dataset: str, upto: int | None = None) -> list[tuple[int, dict]]:
+        """(snapshot_id, summary) of every live ingestion (append or replace), oldest
+        first: what was ingested, from which source and where its bronze copy is.
+        `homelake rebuild` replays it.
+
+        upto: as of that snapshot (time travel). An ingestion superseded by a later
+        'replace' (its item changed at the source) or 'delete' (its item is gone from
+        the source) is left out from that point on.
+        """
         with self._tx() as cur:
             cur.execute(
-                "SELECT s.snapshot_id, s.summary FROM hl.snapshots s "
+                "SELECT s.snapshot_id, s.summary, s.operation FROM hl.snapshots s "
                 "JOIN hl.datasets d USING (dataset_id) "
-                "WHERE d.name = %s AND s.operation = 'append' ORDER BY s.snapshot_id",
-                (dataset,),
+                "WHERE d.name = %s AND s.operation IN ('append', 'replace', 'delete') "
+                "AND (%s::bigint IS NULL OR s.snapshot_id <= %s) ORDER BY s.snapshot_id",
+                (dataset, upto, upto),
             )
-            return cur.fetchall()
+            log = cur.fetchall()
+        gone = {i for _, s, _ in log for i in s.get("replaces", [])}
+        return [
+            (sid, s) for sid, s, op in log if op != "delete" and ingest_id_of(sid, s) not in gone
+        ]
 
     def last_summary(self, dataset: str, operation: str) -> dict | None:
         """Summary of the newest snapshot with this operation (gold: its SQL)."""
@@ -584,3 +605,9 @@ class Catalog:
             )
             row = cur.fetchone()
             return float(row[0]) if row else 0.0
+
+
+def ingest_id_of(snapshot_id: int, summary: dict) -> str:
+    """Id an ingestion's rows carry in INGEST_ID ('snapshot:<id>' for appends from
+    before ingest ids, as `homelake rebuild` writes them)."""
+    return summary.get("ingest_id") or f"snapshot:{snapshot_id}"

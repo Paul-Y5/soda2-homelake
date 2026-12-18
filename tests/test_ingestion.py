@@ -236,3 +236,33 @@ def test_reserved_column_is_refused(env, column):
         ingest("a.csv", f"id,{column}\n1,x\n")
     assert catalog.current_schema("sales") == (0, [])
     assert store.list("bronze/sales") == []
+
+
+BIG = 2**53 + 1  # first integer a DOUBLE cannot hold
+
+
+def test_bigint_too_large_for_double_column_is_quarantined(env):
+    ingest, rows, _, _ = env
+    ingest("a.csv", "id,amount\n1,1.5\n")
+    res = ingest("b.csv", f"id,amount\n2,{BIG}\n")  # BIGINT into DOUBLE: would round
+
+    assert res.decision is Decision.QUARANTINE
+    assert rows() == [(1, 1.5)]
+    assert ingest("c.csv", "id,amount\n3,3\n").decision is Decision.ACCEPT  # small: cast
+
+
+def test_widening_bigint_with_large_values_to_double_is_quarantined(env):
+    ingest, rows, catalog, _ = env
+    ingest("a.csv", f"id,n\n1,{BIG}\n")
+    res = ingest("b.csv", "id,n\n2,1.5\n")  # widening would round the stored value
+
+    assert res.decision is Decision.QUARANTINE
+    assert catalog.current_schema("sales") == (1, [("id", "BIGINT"), ("n", "BIGINT")])
+    assert rows() == [(1, BIG)]
+
+
+def test_widening_small_bigint_to_double_still_evolves(env):
+    ingest, rows, _, _ = env
+    ingest("a.csv", "id,n\n1,7\n")
+    assert ingest("b.csv", "id,n\n2,1.5\n").decision is Decision.EVOLVE
+    assert rows() == [(1, 7.0), (2, 1.5)]

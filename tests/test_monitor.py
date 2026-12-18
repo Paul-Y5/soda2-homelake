@@ -1,10 +1,13 @@
 """Monitor: polls the config's sources and ingests what is new, one bad source at a time."""
 
+import os
+
 import pytest
 
 from homelake.ingestion.monitor import Monitor
 from homelake.models import SourceSpec
 from homelake.platform.sources import load_sources
+from homelake.query import QueryService
 from homelake.storage import LocalStore
 
 pytestmark = pytest.mark.integration
@@ -96,3 +99,73 @@ def test_file_events_make_a_local_source_due_at_once(catalog, tmp_path):
         assert monitor.poll_once(now=2) == []  # handled: no longer due
     finally:
         monitor.close()
+
+
+def test_a_rewritten_file_replaces_its_rows(setup, tmp_path):
+    """A changed file is re-ingested in place of its old rows, not appended twice."""
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n2\n")
+    (raw / "b.csv").write_text("id\n9\n")
+    monitor.poll_once(now=0)
+    (raw / "a.csv").write_text("id\n1\n3\n")
+    os.utime(raw / "a.csv", (1, 1))  # a new fingerprint, even on a coarse mtime clock
+    monitor.poll_once(now=10)
+    qs = QueryService(catalog, LocalStore(str(tmp_path / "lake")), [])
+    ids = qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist()
+    assert ids == [1, 3, 9]
+
+
+def test_a_changed_database_table_replaces_its_rows(catalog, tmp_path):
+    """Postgres tables are fingerprinted, so an UPDATE at the source reaches the lake."""
+    import psycopg
+
+    from homelake.config import settings
+
+    with psycopg.connect(settings.pg_dsn, autocommit=True) as pg:
+        pg.execute("DROP TABLE IF EXISTS public.mon_orders")
+        pg.execute(
+            "CREATE TABLE public.mon_orders AS SELECT g AS id, 1 AS qty FROM generate_series(1, 3) g"
+        )
+    cfg = tmp_path / "homelake.toml"
+    cfg.write_text(
+        f'[sources.crm]\nkind = "postgres"\nuri = "{settings.pg_dsn}"\n'
+        'options = { tables = ["public.mon_orders"] }\n'
+    )
+    store = LocalStore(str(tmp_path / "lake"))
+    monitor = Monitor(lambda: load_sources(cfg), catalog, store, interval_s=10, api_interval_s=300)
+    assert len(monitor.poll_once(now=0)) == 1
+    assert monitor.poll_once(now=10) == []  # unchanged: not ingested again
+    with psycopg.connect(settings.pg_dsn, autocommit=True) as pg:
+        pg.execute("UPDATE public.mon_orders SET qty = 5 WHERE id = 2")
+    assert len(monitor.poll_once(now=20)) == 1
+    qs = QueryService(catalog, store, [])
+    assert qs.sql("SELECT sum(qty) AS q, count(*) AS n FROM crm").to_pylist() == [{"q": 7, "n": 3}]
+
+
+def test_a_deleted_file_drops_its_rows(setup, tmp_path):
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n2\n")
+    (raw / "b.csv").write_text("id\n9\n")
+    monitor.poll_once(now=0)
+    (raw / "a.csv").unlink()
+    (e,) = monitor.poll_once(now=10)
+    assert (e.item, e.deleted, e.error) == (str(raw / "a.csv"), True, None)
+    qs = QueryService(catalog, LocalStore(str(tmp_path / "lake")), [])
+    assert qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist() == [9]
+    old = qs.sql("SELECT id FROM s AS OF 2 ORDER BY id").column("id").to_pylist()
+    assert old == [1, 2, 9]  # time travel still sees them
+    assert str(raw / "a.csv") not in catalog.seen_items("s")
+    assert monitor.poll_once(now=20) == []
+    (raw / "a.csv").write_text("id\n3\n")  # back at the source: ingested again
+    monitor.poll_once(now=30)
+    assert qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist() == [3, 9]
+
+
+def test_a_missing_folder_deletes_nothing(setup, tmp_path):
+    """A folder that is gone (unmounted, renamed) is not read as every file deleted."""
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n")
+    monitor.poll_once(now=0)
+    raw.rename(tmp_path / "away")
+    assert monitor.poll_once(now=10) == []
+    assert catalog.current_snapshot_id("s") == 1

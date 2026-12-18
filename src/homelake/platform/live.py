@@ -264,6 +264,9 @@ class IngestJob:
                         f"{spec.name}: {res.decision.value} {res.rows} rows, "
                         f"{_snapshot(res.snapshot_id)}  {item.key}"
                     ),
+                    on_delete=lambda key, snap, spec=spec: self.event(
+                        f"{spec.name}: deleted, {_snapshot(snap)}  {key}"
+                    ),
                 )
             except Exception as e:  # noqa: BLE001 - one bad source must not stop the rest
                 self.event(f"{spec.name}: error: {_first_line(e)}")

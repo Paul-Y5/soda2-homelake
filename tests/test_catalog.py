@@ -170,3 +170,13 @@ def test_time_travel_reports_old_schema_version(catalog):
 def test_record_read_unknown_dataset(catalog):
     with pytest.raises(KeyError):
         catalog.record_read("nope", ["p1"])
+
+
+def test_reset_works_on_a_catalog_from_an_older_version(catalog):
+    """A catalog created before a table existed (hl.native_reads came with auto/lazy)."""
+    with catalog._tx() as cur:
+        cur.execute("DROP TABLE hl.native_reads")
+    catalog.reset()
+    with catalog._tx() as cur:
+        cur.execute("SELECT count(*) FROM hl.native_reads")
+        assert cur.fetchone() == (0,)

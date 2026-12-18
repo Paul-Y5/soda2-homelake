@@ -1,6 +1,6 @@
 # Experiments
 
-One script per requirement (E1–E4), plus E5 on when to convert native data. Each writes a CSV to `experiments/results/`; `plots.py` turns them into the report's figures (`experiments/results/figures/*.png`).
+One script per requirement (E1–E4), plus E5 on when to convert native data and E6 comparing our compaction with DuckLake's. Each writes a CSV to `experiments/results/`; `plots.py` turns them into the report's figures (`experiments/results/figures/*.png`).
 
 | ID | Script | Requirement | Measures | Compare against |
 |---|---|---|---|---|
@@ -9,7 +9,7 @@ One script per requirement (E1–E4), plus E5 on when to convert native data. Ea
 | E3 | `e3_small_files.py` | Compaction | 10k small files: file count, query latency before/after; target-size sweep | baseline vs workload-aware policy |
 | E4 | `e4_consistency.py` | Consistency | Query loop during compaction: errors, result equality | — |
 | E5 | `e5_adaptive.py` | Native first | Hot dataset + cold tail: cumulative time (conversion + queries) per strategy | native vs eager vs auto vs lazy |
-| E6 | *future work* | Compaction | E3 workload on DuckLake (`ducklake_merge_adjacent_files`) | our compactor |
+| E6 | `e6_ducklake.py` | Compaction | E3's small files (not partitioned) on DuckLake: file count, merge time, query execution before/after | our compactor |
 
 Each script generates its own synthetic smart-home data (deterministic, from `range()`), so no dataset is committed.
 
@@ -28,7 +28,7 @@ uv run homelake ingest events && uv run homelake history events   # v2 adds batt
 ## Running
 
 Postgres must be up (`docker compose up -d`). Experiments use their own catalog
-databases (`homelake_exp`, `homelake_exp_e1`, `homelake_exp_e2`, `homelake_exp_e4`) and lakes under `data/exp/`, so they never
+databases (`homelake_exp`, `homelake_exp_e1`, `homelake_exp_e2`, `homelake_exp_e4`, `homelake_exp_e6`) and lakes under `data/exp/`, so they never
 touch the `homelake` catalog. Small-file templates are generated once and cached.
 
 ```bash
@@ -37,6 +37,7 @@ uv run python experiments/e2_schema_evolution.py         # one batch per change 
 uv run python experiments/e3_small_files.py              # ~10k files: sweep + policy
 uv run python experiments/e4_consistency.py              # 120 s with leases, 120 s without
 uv run python experiments/e5_adaptive.py --repeats 5      # 4 strategies x 5 runs, median
+uv run python experiments/e6_ducklake.py                  # needs the ducklake extension (INSTALL once)
 ```
 
 With `STORE=s3` the lakes live in RustFS instead of `data/exp/`, one bucket per run
