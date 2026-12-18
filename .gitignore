@@ -61,3 +61,6 @@ data/output/
 # HomeLake
 homelake.toml
 data/
+
+# figures are PNG only
+experiments/results/figures/*.pdf
