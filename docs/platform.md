@@ -15,7 +15,7 @@ One DuckDB session where everything is a table:
 | `<source>` | Federated: read in place (file glob, PostgreSQL table or REST API) | `meter_daily`, `home_db.home.device_state`, `energy_price` |
 | `hl.*` | The catalog, read-only | `hl.snapshots`, `hl.schema_versions`, `hl.data_files`, `hl.quarantine` |
 
-Each source is ingested or federated, as declared in `homelake.toml`; E1 measures the trade-off.
+Each source is ingested or federated, as declared in `homelake.toml`; E1 measures the trade-off. The `auto` and `lazy` modes start native and convert once read often enough (`homelake promote`, or the monitor); E5 measures them.
 
 ## 2. Studio tabs
 

@@ -1,6 +1,8 @@
 # Source declarations. Copy to homelake.toml.
 # mode = "ingest"   -> materialized into Parquet (schema evolution + compaction apply)
 # mode = "federate" -> queried in place (always fresh, no copy)
+# mode = "auto"     -> queried in place until read PROMOTE_READS times (default 4), then ingested
+# mode = "lazy"     -> copied to bronze only; silver is built once read PROMOTE_READS times
 # The same source can be declared both ways to compare latency/freshness.
 # dataset = "x"    -> dataset the source feeds (default: the source name). Several sources
 #                     can share one, e.g. CSV + JSON files of the same entity.

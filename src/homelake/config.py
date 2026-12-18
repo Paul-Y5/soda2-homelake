@@ -25,7 +25,16 @@ class Settings:
     compact_max_mb: int = int(os.getenv("COMPACT_MAX_MB", "0"))
     # How fast past reads stop counting in the workload-aware score.
     reads_half_life_seconds: int = int(os.getenv("READS_HALF_LIFE_SECONDS", "3600"))
+    # Native reads (decayed like the above) after which `homelake promote` converts an
+    # auto/lazy dataset to Parquet. Default: E1's break-even (3-6 queries, median 4).
+    # Override per kind with PROMOTE_READS_<KIND>, e.g. PROMOTE_READS_CSV.
+    promote_reads: int = int(os.getenv("PROMOTE_READS", "4"))
     gc_retention_seconds: int = int(os.getenv("GC_RETENTION_SECONDS", "600"))
 
 
 settings = Settings()
+
+
+def promote_threshold(kind: str) -> int:
+    """Reads that pay for converting a source of this kind (ski rental: rent = what one native read costs over Parquet, buy = one conversion; buy once the rent paid equals its price)."""
+    return int(os.getenv(f"PROMOTE_READS_{kind.upper()}", settings.promote_reads))

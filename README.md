@@ -100,7 +100,7 @@ Each `[sources.<name>]` block in `homelake.toml` is one source:
 |---|---|
 | `kind` | `csv`, `json`, `parquet`, `avro`, `excel`, `orc`, `xml`, `pdf`, `postgres`, `api` |
 | `uri` | A glob (local or `s3://bucket/pattern`), a PostgreSQL DSN or a URL |
-| `mode` | `ingest` (copied to Parquet) or `federate` (read in place on every query) |
+| `mode` | `ingest` (copied to Parquet), `federate` (read in place on every query), `auto` (read in place, ingested once read `PROMOTE_READS` times) or `lazy` (copied to bronze only, silver built once hot); `homelake promote` converts hot datasets |
 | `dataset` | Target dataset (default: the source name); several sources can share one |
 | `options` | Connector options, e.g. `delim`, `tables`, `records_path`, `record_tag` (required for XML), `sheet` (Excel), `time_column`, `partition_by` (ingest only) |
 

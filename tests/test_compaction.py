@@ -266,7 +266,7 @@ def test_files_from_before_ingest_ids(lake, monkeypatch):
         m.setattr(
             pipeline,
             "_commit_append",
-            lambda c, d, f, s: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}),
+            lambda c, d, f, s, *a: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}, *a),
         )
         ingest("old.csv", "id\n1\n")
     ingest("new.csv", "id\n2\n")
@@ -334,7 +334,7 @@ def test_why_rows_from_before_ingest_ids(lake, monkeypatch):
         m.setattr(
             pipeline,
             "_commit_append",
-            lambda c, d, f, s: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}),
+            lambda c, d, f, s, *a: real_commit(c, d, f, {k: s[k] for k in s.keys() - new}, *a),
         )
         ingest("old.csv", "id\n1\n")
 

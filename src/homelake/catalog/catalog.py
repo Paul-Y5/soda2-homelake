@@ -29,13 +29,19 @@ class CommitConflict(Exception):
     """Base snapshot is no longer current (another writer won)."""
 
 
+class LayerChanged(CommitConflict):
+    """The dataset changed layer since the commit was prepared (a lazy append whose
+    dataset was promoted meanwhile). Retrying with a new base does not help: the
+    files must be prepared again for the new layer."""
+
+
 class LakeMismatch(Exception):
     """The catalog and the lake storage do not belong together."""
 
 
 ALL_TABLES = (
     "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
-    "hl.read_leases, hl.quarantine, hl.partition_stats"
+    "hl.read_leases, hl.quarantine, hl.partition_stats, hl.native_reads"
 )
 
 
@@ -126,6 +132,16 @@ class Catalog:
             cur.execute("SELECT name FROM hl.datasets WHERE current_snapshot > 0 ORDER BY name")
             return [r[0] for r in cur.fetchall()]
 
+    def promoted(self) -> set[str]:
+        """Datasets queries read as Parquet (silver or gold, with a snapshot): an auto
+        source of one of them is no longer read in place."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT name FROM hl.datasets "
+                "WHERE current_snapshot > 0 AND layer IN ('silver', 'gold')"
+            )
+            return {r[0] for r in cur.fetchall()}
+
     def ensure_dataset(
         self, name: str, partition_by: list[str] | None = None, layer: str = "silver"
     ) -> int:
@@ -139,11 +155,17 @@ class Catalog:
             return cur.fetchone()[0]
 
     def layer(self, dataset: str) -> str | None:
-        """'silver' or 'gold'; None if the dataset does not exist."""
+        """'bronze' (lazy, not promoted) or 'silver' or 'gold'; None if the dataset does not exist."""
         with self._tx() as cur:
             cur.execute("SELECT layer FROM hl.datasets WHERE name = %s", (dataset,))
             row = cur.fetchone()
             return row[0] if row else None
+
+    def set_layer(self, dataset: str, layer: str) -> None:
+        with self._tx() as cur:
+            cur.execute("UPDATE hl.datasets SET layer = %s WHERE name = %s", (layer, dataset))
+            if cur.rowcount == 0:
+                raise KeyError(dataset)
 
     def current_schema(self, dataset: str) -> tuple[int, Schema]:
         """Return (version, columns). Version 0 + [] if the dataset is new."""
@@ -265,9 +287,16 @@ class Catalog:
 
             files = [DataFile(*r) for r in cur.fetchall()]
             # Time travel: an old snapshot reports the newest schema its files were
-            # written with, not today's schema.
+            # written with, not today's schema. A lazy append has no files: its
+            # summary records the schema it was checked against.
             if S < current_snapshot:
-                current_schema = max((f.schema_version for f in files), default=0)
+                cur.execute(
+                    "SELECT max((summary->>'schema_version')::int) FROM hl.snapshots "
+                    "WHERE dataset_id = %s AND snapshot_id <= %s",
+                    (dataset_id, S),
+                )
+                logged = cur.fetchone()[0] or 0
+                current_schema = max((f.schema_version for f in files), default=logged)
             return Snapshot(dataset, S, current_schema, files)
 
     def commit(
@@ -278,8 +307,14 @@ class Catalog:
         add: list[DataFile],
         remove: list[str],
         summary: dict | None = None,
+        layer: str | None = None,
+        expect_layer: str | None = None,
     ) -> int:
         """Atomically: new snapshot = files(base) - remove + add.
+
+        layer: also move the dataset to this layer, in the same transaction (a lazy
+        dataset's promotion: queries switch to Parquet exactly when it is committed).
+        expect_layer: raise LayerChanged unless the dataset is still in this layer.
 
         Sketch:
             UPDATE hl.datasets SET current_snapshot = base + 1
@@ -296,19 +331,23 @@ class Catalog:
         with self._tx() as cur:
             new = base_snapshot + 1
 
-            cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
+            cur.execute(
+                "SELECT dataset_id, layer FROM hl.datasets WHERE name = %s FOR UPDATE", (dataset,)
+            )
 
             row = cur.fetchone()
             if row is None:
                 raise KeyError(dataset)
-            dataset_id = row[0]
+            dataset_id, current_layer = row
+            if expect_layer is not None and current_layer != expect_layer:
+                raise LayerChanged(f"{dataset}: now {current_layer}, not {expect_layer}")
 
             cur.execute(
                 "UPDATE hl.datasets "
-                "SET current_snapshot = %s "
+                "SET current_snapshot = %s, layer = COALESCE(%s, layer) "
                 "WHERE name = %s AND current_snapshot = %s "
                 "RETURNING dataset_id",
-                (new, dataset, base_snapshot),
+                (new, layer, dataset, base_snapshot),
             )
 
             row = cur.fetchone()
@@ -522,3 +561,26 @@ class Catalog:
                 (half_life_s, dataset),
             )
             return {part: float(r) for part, r in cur.fetchall()}
+
+    def record_native_read(self, dataset: str, half_life_s: float = 3600) -> None:
+        """One query read `dataset` in its native format (decayed, as record_read)."""
+        with self._tx() as cur:
+            cur.execute(
+                "INSERT INTO hl.native_reads (dataset, reads, last_read) VALUES (%s, 1, now()) "
+                "ON CONFLICT (dataset) DO UPDATE SET "
+                "reads = hl.native_reads.reads * power(0.5, "
+                "  extract(epoch FROM now() - hl.native_reads.last_read) / %s) + 1, "
+                "last_read = now()",
+                (dataset, half_life_s),
+            )
+
+    def native_reads(self, dataset: str, half_life_s: float = 3600) -> float:
+        """Decayed native reads of `dataset`; 0 if never read in place."""
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT reads * power(0.5, extract(epoch FROM now() - last_read) / %s) "
+                "FROM hl.native_reads WHERE dataset = %s",
+                (half_life_s, dataset),
+            )
+            row = cur.fetchone()
+            return float(row[0]) if row else 0.0

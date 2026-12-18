@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS hl.datasets (
     dataset_id       SERIAL PRIMARY KEY,
     name             TEXT UNIQUE NOT NULL,
     source_id        INT REFERENCES hl.sources,
-    layer            TEXT NOT NULL DEFAULT 'silver',  -- silver (ingested) | gold (materialized SQL)
+    layer            TEXT NOT NULL DEFAULT 'silver',  -- silver (ingested) | gold (materialized SQL) | bronze (lazy: native copies only) | native (auto, being promoted: still read in place)
     partition_by     TEXT[] NOT NULL DEFAULT '{}',
     current_snapshot BIGINT NOT NULL DEFAULT 0,
     current_schema_version   INT NOT NULL DEFAULT 0
@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS hl.partition_stats (
     reads       BIGINT NOT NULL DEFAULT 0,
     last_read   TIMESTAMPTZ,
     PRIMARY KEY (dataset_id, partition)
+);
+
+-- Reads of data still in its native format (auto: the source in place; lazy: its
+-- bronze copies), decayed like partition_stats. `homelake promote` reads it.
+CREATE TABLE IF NOT EXISTS hl.native_reads (
+    dataset     TEXT PRIMARY KEY,
+    reads       DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_read   TIMESTAMPTZ
 );
 
 -- One catalog describes one lake: the storage location it was first used with.
