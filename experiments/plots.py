@@ -331,6 +331,42 @@ def e5_adaptive() -> None:
     save(fig, "e5_adaptive")
 
 
+def e6_ducklake() -> None:
+    """Query execution on the same small files, before/after each system's compaction."""
+    rows = {(r["system"], r["phase"]): r for r in read("e6_ducklake.csv")}
+    queries = ["scan", "group", "point", "room"]
+    labels = ["full scan", "group by", "point lookup", "room filter"]
+    series = [
+        ("homelake", "before", "#f9b48c"),
+        ("homelake", "after", ORANGE),
+        ("ducklake", "before", "#93bff0"),
+        ("ducklake", "after", BLUE),
+    ]
+    w = 0.2
+    fig, ax = plt.subplots(figsize=(6.5, 3))
+    for k, (system, phase, color) in enumerate(series):
+        r = rows[(system, phase)]
+        name = "HomeLake" if system == "homelake" else "DuckLake"
+        n = int(r["files"])
+        label = f"{name}, {n:,} file{'s' if n != 1 else ''}"
+        if phase == "after":
+            label += f" (compaction {float(r['compact_s']):.1f} s)"
+        bars = ax.bar(
+            [i + (k - 1.5) * w for i in range(len(queries))],
+            [float(r[f"{q}_exec_ms"]) for q in queries],
+            w - 0.02,
+            color=color,
+            label=label,
+        )
+        bar_labels(ax, bars)
+    ax.set_yscale("log")
+    ax.set_xticks(range(len(queries)), labels)
+    ax.set_ylabel("median execution (ms, log)")
+    ax.set_title("E6: our compactor vs DuckLake merge_adjacent_files, same files")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, fontsize=7)
+    save(fig, "e6_ducklake")
+
+
 def main() -> None:
     for name, fn in [
         ("e1_scale.csv", e1_scale),
@@ -340,6 +376,7 @@ def main() -> None:
         ("e3_policy.csv", e3_policy),
         ("e4_timeline.csv", e4_timeline),
         ("e5_adaptive.csv", e5_adaptive),
+        ("e6_ducklake.csv", e6_ducklake),
     ]:
         if (RESULTS / name).exists():
             fn()
