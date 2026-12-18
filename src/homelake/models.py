@@ -20,6 +20,9 @@ class Layer(str, Enum):
     BRONZE = "bronze"  # raw copy of what arrived
     SILVER = "silver"  # typed Parquet, schema-reconciled
     GOLD = "gold"  # curated / aggregated views
+    # Not a storage prefix: an auto dataset being promoted, still read in place until
+    # its ingestion completes (then silver).
+    NATIVE = "native"
 
 
 class ChangeKind(str, Enum):
@@ -76,6 +79,8 @@ class SourceSpec:
     mode: str = "ingest"
     # "ingest" (materialize to Parquet) | "federate" (query in place) | "auto" (federate,
     # ingest once hot) | "lazy" (copy to bronze only, rebuild silver once hot)
+    # Dataset the source feeds (default: its own name). Several sources can share one,
+    # e.g. CSV + JSON files of the same entity; schema evolution reconciles them.
     dataset: str = ""
 
     def __post_init__(self) -> None:

@@ -77,7 +77,6 @@ class _GlobFileConnector(Connector):
         return con.sql(f"SELECT * FROM {self.reader}([{urls}]{args})")
 
 
-
 class _PyFileConnector(_GlobFileConnector):
     """Files read in Python (not by DuckDB). src: local path or file-like."""
 

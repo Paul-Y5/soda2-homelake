@@ -1,3 +1,3 @@
-from homelake.catalog.catalog import Catalog, CommitConflict, LakeMismatch
+from homelake.catalog.catalog import Catalog, CommitConflict, LakeMismatch, LayerChanged
 
-__all__ = ["Catalog", "CommitConflict", "LakeMismatch"]
+__all__ = ["Catalog", "CommitConflict", "LakeMismatch", "LayerChanged"]

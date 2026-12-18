@@ -32,10 +32,11 @@ class Promotion:
     threshold: int
 
 
-def native(spec: SourceSpec, catalog: Catalog, ingested: set[str]) -> bool:
-    """Is this source's dataset still read in its native format?"""
+def native(spec: SourceSpec, catalog: Catalog, promoted: set[str]) -> bool:
+    """Is this source's dataset still read in its native format? (promoted:
+    Catalog.promoted(), the datasets queries read as Parquet)"""
     if spec.mode == "auto":
-        return spec.dataset not in ingested
+        return spec.dataset not in promoted
     if spec.mode == "lazy":
         return catalog.layer(spec.dataset) == Layer.BRONZE.value
     return False
@@ -43,15 +44,15 @@ def native(spec: SourceSpec, catalog: Catalog, ingested: set[str]) -> bool:
 
 def hot(catalog: Catalog, specs: list[SourceSpec]) -> list[tuple[SourceSpec, Promotion]]:
     """Native auto/lazy datasets whose reads reached their kind's threshold."""
-    ingested = set(catalog.datasets())
+    promoted = catalog.promoted()
     out, seen = [], set()
     for spec in specs:
-        if spec.dataset in seen or not native(spec, catalog, ingested):
+        if spec.dataset in seen or not native(spec, catalog, promoted):
             continue
         seen.add(spec.dataset)
         reads = catalog.native_reads(spec.dataset, settings.reads_half_life_seconds)
         need = promote_threshold(spec.kind)
-        if round(reads) >= need:  # decay makes 5 quick reads 4.999...: round
+        if reads >= need - 0.01:  # decay makes 4 quick reads 3.999...
             out.append((spec, Promotion(spec.dataset, spec.mode, reads, need)))
     return out
 
@@ -65,21 +66,27 @@ def promote(
 ) -> None:
     """Convert one native dataset to silver Parquet.
 
-    lazy: mark the dataset silver first, so items arriving meanwhile are written to
-    silver, then rebuild silver from every bronze copy as one snapshot.
-    Then, whatever the mode, ingest every auto source of the dataset (the normal,
-    eager path): the whole dataset moves to silver at once.
+    Queries never see a half-promoted dataset:
+    lazy: rebuild silver from every bronze copy as one snapshot; that commit also
+    moves the dataset to silver, so queries read bronze until it lands. A lazy
+    append committing meanwhile fails the rebuild (retried on the next poll), one
+    committing after it fails itself and is ingested again into silver.
+    auto: the dataset is `native` while its sources are ingested (queries keep
+    reading them in place), and silver once all of them are. If one fails, it stays
+    native; the next promotion ingests only the items not ingested yet.
     """
     if spec.mode == "lazy":
+        rebuild(con, catalog, store, spec.dataset, layer=Layer.SILVER.value)
+        return
+    auto = [s for s in specs if s.dataset == spec.dataset and s.mode == "auto"]
+    partition_by = next(
+        (s.options["partition_by"] for s in auto if "partition_by" in s.options), None
+    )
+    catalog.ensure_dataset(spec.dataset, partition_by, Layer.NATIVE.value)
+    for s in auto:
+        ingest_source(con, catalog, store, s)
+    if catalog.layer(spec.dataset) == Layer.NATIVE.value:
         catalog.set_layer(spec.dataset, Layer.SILVER.value)
-        try:
-            rebuild(con, catalog, store, spec.dataset)
-        except BaseException:
-            catalog.set_layer(spec.dataset, Layer.BRONZE.value)  # queries read bronze again
-            raise
-    for s in specs:
-        if s.dataset == spec.dataset and s.mode == "auto":
-            ingest_source(con, catalog, store, s)
 
 
 def promote_hot(

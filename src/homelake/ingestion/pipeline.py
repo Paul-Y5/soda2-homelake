@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import duckdb
 
-from homelake.catalog import Catalog, CommitConflict
+from homelake.catalog import Catalog, CommitConflict, LayerChanged
 from homelake.connectors import Connector, SourceItem, connector_for
 from homelake.models import INGEST_ID, DataFile, Layer, Schema, SourceSpec
 from homelake.schema import decide, diff_schemas
@@ -76,7 +76,9 @@ def ingest_item(
         raise ValueError(f"{connector.spec.name}: {connector.kind} has no bronze copy, use auto")
 
     try:
-        return _ingest_copy(con, catalog, store, connector, dataset, item, partition_by, bronze, lazy)
+        return _ingest_copy(
+            con, catalog, store, connector, dataset, item, partition_by, bronze, lazy
+        )
     except BaseException as e:
         # Nothing was committed. GC never touches bronze, so a bad file retried by the
         # monitor would leave one more copy behind on every poll.
@@ -98,7 +100,7 @@ def _ingest_copy(
     item: SourceItem,
     partition_by: list[str] | None,
     bronze: str | None,
-    lazy = False,
+    lazy: bool = False,
 ) -> IngestResult:
     """Steps 2-4 of ingest_item, reading the bronze copy if there is one."""
     if bronze is not None:
@@ -139,16 +141,19 @@ def _ingest_copy(
             "ingest_id": ingest_id,
             "item": item.key,
             "fingerprint": item.fingerprint,
+            "schema_version": version,  # a lazy append has no files to tell (time travel)
         }
-        snapshot_id = _commit_append(catalog, dataset, files, summary)
+        # lazy: only while the dataset is still bronze; promoted meanwhile, this item
+        # would have no Parquet, so it fails and is ingested again into silver.
+        expect = Layer.BRONZE.value if lazy else None
+        snapshot_id = _commit_append(catalog, dataset, files, summary, expect)
     except BaseException:
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
-    
+
     # lazy: 0, counting would parse the whole file, the very cost lazy defers
     rows = 0 if lazy else sum(f.row_count for f in files)
     return IngestResult(item.key, decision, snapshot_id, rows)
-
 
 
 def _bronze_copy(
@@ -231,11 +236,27 @@ def write_files(
     return files
 
 
-def _commit_append(catalog: Catalog, dataset: str, files: list[DataFile], summary: dict) -> int:
+def _commit_append(
+    catalog: Catalog,
+    dataset: str,
+    files: list[DataFile],
+    summary: dict,
+    expect_layer: str | None = None,
+) -> int:
     for _ in range(MAX_COMMIT_ATTEMPTS):
         base = catalog.current_snapshot_id(dataset)
         try:
-            return catalog.commit(dataset, base, "append", add=files, remove=[], summary=summary)
+            return catalog.commit(
+                dataset,
+                base,
+                "append",
+                add=files,
+                remove=[],
+                summary=summary,
+                expect_layer=expect_layer,
+            )
+        except LayerChanged:
+            raise  # a new base does not help
         except CommitConflict:
             continue
     raise CommitConflict(f"{dataset}: gave up after {MAX_COMMIT_ATTEMPTS} attempts")
@@ -251,9 +272,15 @@ class RebuildResult:
 
 
 def rebuild(
-    con: duckdb.DuckDBPyConnection, catalog: Catalog, store: ObjectStore, dataset: str
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    dataset: str,
+    layer: str | None = None,
 ) -> RebuildResult:
     """Regenerate a dataset's silver files from its bronze copies.
+
+    layer: move the dataset to it in the rebuild's commit (promoting a lazy dataset).
 
     Bronze keeps every item in its original format; silver is derived from it (typed,
     columnar, ready to query). This replays every committed append, oldest first,
@@ -302,6 +329,7 @@ def rebuild(
             add=files,
             remove=[f.path for f in old],
             summary={"replayed": len(log)},
+            layer=layer,
         )
     except BaseException:
         store.delete([f.path for f in files])

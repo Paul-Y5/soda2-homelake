@@ -193,7 +193,7 @@ def cmd_sources(args) -> int:
 
 def cmd_ingest(args) -> int:
     catalog, store = _open()
-    specs = ingested_specs(load_sources(args.config), set(catalog.datasets()))
+    specs = ingested_specs(load_sources(args.config), catalog.promoted())
 
     if args.source:
         specs = [s for s in specs if s.name == args.source]
@@ -422,9 +422,9 @@ def cmd_promote(args) -> int:
     specs = load_sources(args.config)
     con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
     if args.dataset:
-        ingested = set(catalog.datasets())
+        promoted = catalog.promoted()
         spec = next(
-            (s for s in specs if s.dataset == args.dataset and native(s, catalog, ingested)),
+            (s for s in specs if s.dataset == args.dataset and native(s, catalog, promoted)),
             None,
         )
         if spec is None:

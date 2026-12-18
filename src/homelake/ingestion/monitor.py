@@ -26,13 +26,13 @@ def changed_items(spec: SourceSpec, last_seen: dict[str, str]) -> list[SourceIte
     return [i for i in items if last_seen.get(i.key) != i.fingerprint]
 
 
-def ingested_specs(specs: list[SourceSpec], ingested: set[str]) -> list[SourceSpec]:
+def ingested_specs(specs: list[SourceSpec], promoted: set[str]) -> list[SourceSpec]:
     """Sources whose new items get ingested: ingest and lazy ones, and auto ones
-    already promoted (their dataset exists), so promoted data stays fresh."""
+    already promoted (Catalog.promoted), so promoted data stays fresh."""
     return [
         s
         for s in specs
-        if s.mode in ("ingest", "lazy") or (s.mode == "auto" and s.dataset in ingested)
+        if s.mode in ("ingest", "lazy") or (s.mode == "auto" and s.dataset in promoted)
     ]
 
 
@@ -117,7 +117,7 @@ class Monitor:
         events: list[Event] = []
         try:
             self.all_specs = self.load_specs()
-            self.specs = ingested_specs(self.all_specs, set(self.catalog.datasets()))
+            self.specs = ingested_specs(self.all_specs, self.catalog.promoted())
             self.last_error.pop("<config>", None)
         except Exception as e:  # noqa: BLE001 - config being edited: keep the old list
             events += self._error("<config>", "", e)

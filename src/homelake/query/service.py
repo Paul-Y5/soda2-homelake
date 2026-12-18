@@ -146,9 +146,12 @@ class QueryService:
         leases = []
         self.skipped = {}
         count = only is not None  # a query, not the shell: count native reads
-        ingested = self.catalog.datasets()
+        promoted = self.catalog.promoted()
         try:
             for ds in filter(wanted, self.catalog.datasets()):
+                layer = self.catalog.layer(ds)
+                if layer == Layer.NATIVE.value and ds not in as_of:
+                    continue  # auto, promotion in progress: _federate_all reads it in place
                 if ds in as_of:
                     snap = self.catalog.snapshot(ds, as_of[ds])
                     leases.append(self.catalog.acquire_lease(ds, snap.snapshot_id))
@@ -158,9 +161,12 @@ class QueryService:
                     snap = self.catalog.snapshot(ds, snap_id)
                 _, cols = self._schema_at(ds, snap)
 
-                if self.catalog.layer(ds) == Layer.BRONZE.value:  # lazy, not promoted
-                    self._bronze_view(con, ds, snap.snapshot_id, cols)
-                    if count and ds not in as_of:
+                # Lazy data: the dataset is still bronze, or this snapshot predates its
+                # promotion (no Parquet then). Decided by snapshot, not by today's layer,
+                # so time travel and a promotion landing meanwhile both read bronze.
+                lazy = layer == Layer.BRONZE.value or (not snap.files and layer != Layer.GOLD.value)
+                if lazy and self._bronze_view(con, ds, snap.snapshot_id, cols):
+                    if count and ds not in as_of and layer == Layer.BRONZE.value:
                         self.catalog.record_native_read(ds, settings.reads_half_life_seconds)
                     continue
 
@@ -180,7 +186,7 @@ class QueryService:
                         else "old snapshot files deleted (gc) or lost; rebuild restores only the current one"
                     )
                     self.skipped[ds] = f"{str(e).splitlines()[0]} ({hint})"
-            self._federate_all(con, wanted, set(ingested), count)
+            self._federate_all(con, wanted, promoted, count)
             if wanted("hl"):
                 self._attach_catalog(con)
             yield con
@@ -196,7 +202,7 @@ class QueryService:
             schema = self.catalog.schema_version(dataset, snap.schema_version)
         return snap.schema_version, [c for c, _ in schema]
 
-    def _bronze_view(self, con, ds: str, snapshot_id: int, cols: list[str]) -> None:
+    def _bronze_view(self, con, ds: str, snapshot_id: int, cols: list[str]) -> bool:
         """A lazy dataset: view `ds` over its bronze copies, read in their native format
         with the connector that made them (as `homelake rebuild` does). Only the appends
         up to `snapshot_id`, so time travel works too; columns as in that schema."""
@@ -204,13 +210,17 @@ class QueryService:
         for snap, s in self.catalog.ingest_log(ds):
             if snap > snapshot_id:
                 break
+            if not s.get("bronze"):
+                return False  # a database append: no copy to read, the Parquet answers
             spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
             by_source.setdefault(spec.name, (spec, []))[1].append(s["bronze"])
         views = []
         for spec, keys in by_source.values():
             connector = connector_for(spec)
             rel = connector.replay_many(con, self.store, keys)
-            rels = [rel] if rel is not None else [connector.replay(con, self.store, k) for k in keys]
+            rels = (
+                [rel] if rel is not None else [connector.replay(con, self.store, k) for k in keys]
+            )
             for rel in rels:
                 view = f"_bronze_{ds}_{len(views)}"
                 if spec.kind == "api":  # replay registers one table per source: copy it
@@ -218,16 +228,19 @@ class QueryService:
                 else:
                     rel.create_view(view)
                 views.append(view)
+        if not views:
+            return False
         # UNION BY NAME: a column added by a later schema is NULL in older copies
         union = " UNION ALL BY NAME ".join(f'SELECT * FROM "{v}"' for v in views)
         select = ", ".join(f'"{c}"' for c in cols)
         con.execute(f'CREATE OR REPLACE TEMP VIEW "{ds}" AS SELECT {select} FROM ({union})')
+        return True
 
     def _federate_all(
         self,
         con: duckdb.DuckDBPyConnection,
         wanted: Callable[[str], bool] = lambda _: True,
-        ingested: set[str] = frozenset(),
+        promoted: set[str] = frozenset(),
         count: bool = False,
     ) -> None:
         """Federated sources -> read in place.
@@ -239,7 +252,9 @@ class QueryService:
         A source that cannot be read (no files yet, API or DB down) is skipped and
         listed in `self.skipped`, so it does not break queries that never touch it.
 
-        An auto source is read here only until promoted: once its dataset is in ingested, the Parquet view of the same name answers the same SQL. Until then, with count, each query that reads it counts one native read.
+        An auto source is read here only until promoted: once its dataset is in
+        `promoted` (Catalog.promoted), the Parquet view of the same name answers the
+        same SQL. Until then, with count, each query that reads it counts one native read.
         """
         by_dataset: dict[str, list[str]] = {}
         for spec in self.federated:
@@ -252,7 +267,7 @@ class QueryService:
                         f"ATTACH '{spec.uri}' AS \"{spec.name}\" (TYPE postgres, READ_ONLY)"
                     )
                     continue
-                if spec.mode == "auto" and spec.dataset in ingested:
+                if spec.mode == "auto" and spec.dataset in promoted:
                     continue  # promoted: read the Parquet copy instead
 
                 rel = connector_for(spec).relation(con, SourceItem(key=spec.uri, fingerprint=""))

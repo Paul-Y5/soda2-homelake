@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS hl.datasets (
     dataset_id       SERIAL PRIMARY KEY,
     name             TEXT UNIQUE NOT NULL,
     source_id        INT REFERENCES hl.sources,
-    layer            TEXT NOT NULL DEFAULT 'silver',  -- silver (ingested) | gold (materialized SQL) | bronze (lazy: native copies only
+    layer            TEXT NOT NULL DEFAULT 'silver',  -- silver (ingested) | gold (materialized SQL) | bronze (lazy: native copies only) | native (auto, being promoted: still read in place)
     partition_by     TEXT[] NOT NULL DEFAULT '{}',
     current_snapshot BIGINT NOT NULL DEFAULT 0,
     current_schema_version   INT NOT NULL DEFAULT 0

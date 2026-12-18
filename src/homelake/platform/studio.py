@@ -356,7 +356,7 @@ def federated_table(sources: list[SourceSpec]) -> pd.DataFrame:
                 "uri": s.uri,
             }
             for s in sources
-            if s.mode == "federate" or (s.mode == "auto" and s.dataset not in datasets)
+            if s.mode == "federate" or (s.mode == "auto" and s.dataset not in catalog.promoted())
         ]
     )
 
