@@ -267,3 +267,25 @@ def test_source_add_folder_then_ingest(lake_cli, tmp_path, capsys):
     assert run("source", "remove", "sensors") == 0
     assert cfg.read_text() == before
     assert run("sql", "SELECT count(*) FROM sensors") == 0  # ingested data stays
+
+
+@pytest.mark.integration
+def test_ingest_reports_a_failing_source_and_goes_on(catalog, tmp_path, monkeypatch, capsys):
+    """An API timing out must not stop the other sources (as in the monitor)."""
+    monkeypatch.setattr(
+        cli,
+        "settings",
+        dataclasses.replace(cli.settings, local_root=str(tmp_path / "lake"), store="local"),
+    )
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.csv").write_text("id\n1\n")
+    cfg = tmp_path / "homelake.toml"
+    cfg.write_text(
+        '[sources.api]\nkind = "api"\nuri = "http://127.0.0.1:9/down"\n'
+        f'\n[sources.sales]\nkind = "csv"\nuri = "{raw}/*.csv"\n'
+    )
+    assert cli.main(["--config", str(cfg), "ingest"]) == 1
+    err = capsys.readouterr().err
+    assert "api:" in err and "Traceback" not in err
+    assert catalog.current_snapshot_id("sales") == 1  # ingested after the failure

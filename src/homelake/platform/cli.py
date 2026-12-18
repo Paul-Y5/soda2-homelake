@@ -207,17 +207,23 @@ def cmd_ingest(args) -> int:
     for ds in {s.dataset for s in specs} & set(catalog.datasets()):
         _check_files(catalog, store, ds)
     con = connect(s3=uses_s3(store.location, *(s.uri for s in specs)))
+    failed = 0
     for spec in specs:
-        ingest_source(
-            con,
-            catalog,
-            store,
-            spec,
-            on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
-            on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
-            on_delete=lambda key, snap: print(f"  deleted ({_deleted(snap)}) {key}"),
-        )
-    return 0
+        try:
+            ingest_source(
+                con,
+                catalog,
+                store,
+                spec,
+                on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
+                on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
+                on_delete=lambda key, snap: print(f"  deleted ({_deleted(snap)}) {key}"),
+            )
+        except Exception as e:  # noqa: BLE001 - one bad source (API down) must not stop the rest
+            failed += 1
+            first = str(e).splitlines()[0] if str(e) else type(e).__name__
+            print(f"{spec.name}: error: {first}", file=sys.stderr, flush=True)
+    return 1 if failed else 0
 
 
 def _deleted(snapshot_id: int | None) -> str:
