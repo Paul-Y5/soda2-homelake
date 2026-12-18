@@ -174,16 +174,27 @@ def test_queries_feed_the_workload_stats(lake):
     ingest, _, catalog, store = lake
     ingest("a.csv", "id,room\n1,kitchen\n2,bath\n", partition_by=["room"])
     qs = QueryService(catalog, store, [])
-    with qs.session(only={"ev"}):
+    qs.sql("SELECT * FROM ev")
+    qs.sql("SELECT sum(id) FROM ev")
+    with qs.session(only={"ev"}):  # prepared but never queried: nothing read
         pass
-    with qs.session(only={"ev"}):
-        pass
-    with qs.session():  # the shell prepares everything but has not read anything yet
-        pass
-    with qs.session({"ev": 1}, only={"ev"}):  # time travel reads old files, not current ones
-        pass
+    with qs.session() as con:  # the shell is not counted
+        con.sql("SELECT * FROM ev").fetchall()
+    qs.sql("SELECT * FROM ev", as_of={"ev": 1})  # time travel reads old files, not current ones
     reads = catalog.partition_reads("ev", 3600)
     assert reads == pytest.approx({"room=bath": 2, "room=kitchen": 2}, rel=1e-3)
+
+
+@pytest.mark.integration
+def test_reads_count_only_the_partitions_a_query_scans(lake):
+    ingest, _, catalog, store = lake
+    ingest("a.csv", "id,room\n1,kitchen\n2,bath\n3,hall\n", partition_by=["room"])
+    qs = QueryService(catalog, store, [])
+    assert qs.sql("SELECT sum(id) AS s FROM ev WHERE room = 'kitchen'")["s"][0].as_py() == 1
+    qs.sql("SELECT id FROM ev WHERE room IN ('kitchen', 'bath')")
+    qs.sql("SELECT count(*) FROM ev")  # footers only: every opened partition counts
+    reads = catalog.partition_reads("ev", 3600)
+    assert reads == pytest.approx({"room=kitchen": 3, "room=bath": 2, "room=hall": 1}, rel=1e-3)
 
 
 @pytest.mark.integration
