@@ -92,7 +92,9 @@ class Catalog:
             )
 
     def reset(self) -> None:
-        """Empty every catalog table (datasets, history, sources, lake binding)."""
+        """Empty every catalog table (datasets, history, sources, lake binding). Tables
+        a newer version added are created first, so an older catalog resets too."""
+        self.init_schema()
         with self._tx() as cur:
             cur.execute(f"TRUNCATE {ALL_TABLES} RESTART IDENTITY CASCADE")
 
