@@ -140,3 +140,32 @@ def test_a_changed_database_table_replaces_its_rows(catalog, tmp_path):
     assert len(monitor.poll_once(now=20)) == 1
     qs = QueryService(catalog, store, [])
     assert qs.sql("SELECT sum(qty) AS q, count(*) AS n FROM crm").to_pylist() == [{"q": 7, "n": 3}]
+
+
+def test_a_deleted_file_drops_its_rows(setup, tmp_path):
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n2\n")
+    (raw / "b.csv").write_text("id\n9\n")
+    monitor.poll_once(now=0)
+    (raw / "a.csv").unlink()
+    (e,) = monitor.poll_once(now=10)
+    assert (e.item, e.deleted, e.error) == (str(raw / "a.csv"), True, None)
+    qs = QueryService(catalog, LocalStore(str(tmp_path / "lake")), [])
+    assert qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist() == [9]
+    old = qs.sql("SELECT id FROM s AS OF 2 ORDER BY id").column("id").to_pylist()
+    assert old == [1, 2, 9]  # time travel still sees them
+    assert str(raw / "a.csv") not in catalog.seen_items("s")
+    assert monitor.poll_once(now=20) == []
+    (raw / "a.csv").write_text("id\n3\n")  # back at the source: ingested again
+    monitor.poll_once(now=30)
+    assert qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist() == [3, 9]
+
+
+def test_a_missing_folder_deletes_nothing(setup, tmp_path):
+    """A folder that is gone (unmounted, renamed) is not read as every file deleted."""
+    monitor, raw, _, catalog = setup
+    (raw / "a.csv").write_text("id\n1\n")
+    monitor.poll_once(now=0)
+    raw.rename(tmp_path / "away")
+    assert monitor.poll_once(now=10) == []
+    assert catalog.current_snapshot_id("s") == 1

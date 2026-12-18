@@ -414,3 +414,20 @@ def test_replace_rewrites_compacted_files_and_survives_rebuild(lake):
     assert rows(3) == [(1, 1.0), (2, 2.0), (9, 9.0)]  # time travel still sees the old rows
     pipeline.rebuild(duckdb.connect(), catalog, store, "ev")  # replays a's new copy only
     assert rows() == [(1, 1.5), (3, 3.0), (9, 9.0)]
+
+
+@pytest.mark.integration
+def test_deleted_item_drops_its_rows_from_compacted_files(lake, tmp_path):
+    """An item gone from the source takes its rows with it, even mixed by compaction."""
+    ingest, rows, catalog, store = lake
+    ingest("a.csv", "id,v\n1,1.0\n2,2.0\n")
+    ingest("b.csv", "id,v\n9,9.0\n")
+    compactor(catalog, store).compact("ev")  # one file: rows of a and b
+    key = str(tmp_path / "raw" / "a.csv")
+    assert pipeline.delete_item(duckdb.connect(), catalog, store, "ev", "src", key) == 4
+    assert rows() == [(9, 9.0)]
+    assert catalog.snapshot_log("ev")[4][0] == "delete"
+    assert rows(3) == [(1, 1.0), (2, 2.0), (9, 9.0)]  # time travel still sees them
+    assert pipeline.delete_item(duckdb.connect(), catalog, store, "ev", "src", key) is None
+    pipeline.rebuild(duckdb.connect(), catalog, store, "ev")  # does not replay a
+    assert rows() == [(9, 9.0)]

@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS hl.snapshots (
     dataset_id  INT REFERENCES hl.datasets,
     snapshot_id BIGINT NOT NULL,
     parent_id   BIGINT,
-    operation   TEXT NOT NULL,          -- append | compact | rebuild | refresh (gold)
+    operation   TEXT NOT NULL,          -- append | replace | delete | compact | rebuild | refresh (gold)
     summary     JSONB NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (dataset_id, snapshot_id)

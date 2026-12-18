@@ -336,8 +336,10 @@ def _commit_replace(
     files: list[DataFile],
     summary: dict,
     expect_layer: str | None = None,
+    operation: str = "replace",
 ) -> int:
-    """Commit `files` and drop the rows of the ingestions in summary["replaces"].
+    """Commit `files` and drop the rows of the ingestions in summary["replaces"]
+    ('delete': no files, the item is gone from the source).
 
     Copy-on-write: on a conflict (a compaction moved those rows meanwhile) the
     rewrite is redone on top of the new snapshot."""
@@ -348,7 +350,7 @@ def _commit_replace(
             return catalog.commit(
                 dataset,
                 base,
-                "replace",
+                operation,
                 add=files + rewritten,
                 remove=remove,
                 summary=summary,
@@ -402,6 +404,29 @@ def _drop_rows(
         store.delete([f.path for f in rewritten])
         raise
     return [live[url].path for url, _ in hits], rewritten
+
+
+def delete_item(
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    dataset: str,
+    source: str,
+    key: str,
+) -> int | None:
+    """An item gone from its source (a deleted file): commit one 'delete' snapshot
+    that drops the rows its live ingestions wrote, as a replace with no new files.
+    Time travel to earlier snapshots still sees them; `homelake rebuild` and lazy
+    datasets stop replaying its bronze copies. None if nothing of it is live."""
+    replaces = [
+        ingest_id_of(sid, s)
+        for sid, s in catalog.ingest_log(dataset)
+        if s.get("source") == source and s.get("item") == key
+    ]
+    if not replaces:
+        return None
+    summary = {"source": source, "item": key, "replaces": replaces}
+    return _commit_replace(con, catalog, store, dataset, [], summary, operation="delete")
 
 
 @dataclass

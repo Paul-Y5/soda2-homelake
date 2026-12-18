@@ -105,6 +105,14 @@ class Catalog:
             row = cur.fetchone()
             return (row[0] or {}) if row else {}
 
+    def forget_seen(self, source: str, key: str) -> None:
+        """Drop an item from the watermark (it is gone from the source)."""
+        with self._tx() as cur:
+            cur.execute(
+                "UPDATE hl.sources SET last_seen = last_seen - %s WHERE name = %s",
+                (key, source),
+            )
+
     def mark_seen(self, spec: SourceSpec, key: str, fingerprint: str) -> None:
         with self._tx() as cur:
             cur.execute(
@@ -403,19 +411,22 @@ class Catalog:
         `homelake rebuild` replays it.
 
         upto: as of that snapshot (time travel). An ingestion superseded by a later
-        'replace' (its item changed at the source) is left out from that point on.
+        'replace' (its item changed at the source) or 'delete' (its item is gone from
+        the source) is left out from that point on.
         """
         with self._tx() as cur:
             cur.execute(
-                "SELECT s.snapshot_id, s.summary FROM hl.snapshots s "
+                "SELECT s.snapshot_id, s.summary, s.operation FROM hl.snapshots s "
                 "JOIN hl.datasets d USING (dataset_id) "
-                "WHERE d.name = %s AND s.operation IN ('append', 'replace') "
+                "WHERE d.name = %s AND s.operation IN ('append', 'replace', 'delete') "
                 "AND (%s::bigint IS NULL OR s.snapshot_id <= %s) ORDER BY s.snapshot_id",
                 (dataset, upto, upto),
             )
             log = cur.fetchall()
-        gone = {i for _, s in log for i in s.get("replaces", [])}
-        return [(sid, s) for sid, s in log if ingest_id_of(sid, s) not in gone]
+        gone = {i for _, s, _ in log for i in s.get("replaces", [])}
+        return [
+            (sid, s) for sid, s, op in log if op != "delete" and ingest_id_of(sid, s) not in gone
+        ]
 
     def last_summary(self, dataset: str, operation: str) -> dict | None:
         """Summary of the newest snapshot with this operation (gold: its SQL)."""

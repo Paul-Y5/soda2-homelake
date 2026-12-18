@@ -215,8 +215,13 @@ def cmd_ingest(args) -> int:
             spec,
             on_new=lambda spec, n: print(f"{spec.name} -> {spec.dataset}: {n} new item(s)"),
             on_item=lambda item, res: print(f"  {_ingested(res)} {item.key}"),
+            on_delete=lambda key, snap: print(f"  deleted ({_deleted(snap)}) {key}"),
         )
     return 0
+
+
+def _deleted(snapshot_id: int | None) -> str:
+    return f"snapshot {snapshot_id}" if snapshot_id is not None else "nothing live"
 
 
 def cmd_monitor(args) -> int:
@@ -244,6 +249,8 @@ def cmd_monitor(args) -> int:
                 at = time.strftime("%H:%M:%S")
                 if e.error:
                     print(f"{at} {e.source}: {e.error}", file=sys.stderr, flush=True)
+                elif e.deleted:
+                    print(f"{at} {e.source} -> {e.dataset}: deleted {e.item}", flush=True)
                 elif e.result is None:  # a promotion
                     print(f"{at} {e.dataset}: {e.item}", flush=True)
                 else:

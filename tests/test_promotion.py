@@ -203,3 +203,15 @@ def test_as_of_clause_in_sql(lake, catalog, capsys):
     first = _lazy_two_versions(run, set_mode, raw, catalog)
     rc, out = _sql(run, capsys, f"SELECT sum(kwh) AS total FROM readings AS OF {first}")
     assert rc == 0 and "2.5" in out, out  # same as --as-of readings=<first>
+
+
+def test_lazy_deleted_item_drops_its_bronze_copy(lake, catalog, capsys):
+    run, set_mode, raw = lake
+    set_mode("lazy")
+    (raw / "b.csv").write_text("room,kwh\nhall,4.0\n")
+    run("ingest")  # total 6.5
+    (raw / "a.csv").unlink()
+    run("ingest")
+    assert "4.0" in _total(run, capsys)
+    run("promote")
+    assert "4.0" in _total(run, capsys)  # the rebuild does not replay a.csv
