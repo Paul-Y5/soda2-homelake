@@ -25,6 +25,7 @@ def changed_items(spec: SourceSpec, last_seen: dict[str, str]) -> list[SourceIte
     items = connector_for(spec).discover()
     return [i for i in items if last_seen.get(i.key) != i.fingerprint]
 
+
 def ingested_specs(specs: list[SourceSpec], ingested: set[str]) -> list[SourceSpec]:
     """Sources whose new items get ingested: ingest and lazy ones, and auto ones
     already promoted (their dataset exists), so promoted data stays fresh."""
@@ -33,6 +34,7 @@ def ingested_specs(specs: list[SourceSpec], ingested: set[str]) -> list[SourceSp
         for s in specs
         if s.mode in ("ingest", "lazy") or (s.mode == "auto" and s.dataset in ingested)
     ]
+
 
 def ingest_source(
     con: duckdb.DuckDBPyConnection,
@@ -55,7 +57,8 @@ def ingest_source(
     connector = connector_for(spec)
     results = []
     for item in new:
-        res = ingest_item(con, catalog, store, connector, spec.dataset, item, partition_by)
+        lazy = spec.mode == "lazy"
+        res = ingest_item(con, catalog, store, connector, spec.dataset, item, partition_by, lazy)
         catalog.mark_seen(spec, item.key, item.fingerprint)
         on_item(item, res)
         results.append(res)
@@ -99,8 +102,8 @@ class Monitor:
         self.interval_s = interval_s
         self.api_interval_s = api_interval_s
         self.check = check  # raises if a dataset cannot take appends (files missing)
-        self.specs: list[SourceSpec] = [] # specs to monitor
-        self.all_specs: list[SourceSpec] = [] # also auto/federate: for promotion
+        self.specs: list[SourceSpec] = []  # sources this monitor ingests
+        self.all_specs: list[SourceSpec] = []  # also auto/federate: for promotion
         self.last_poll: dict[str, float] = {}
         self.last_error: dict[str, str] = {}
         self.con = connect(s3=True)  # long-lived and specs reload: pay httpfs once
@@ -161,6 +164,8 @@ class Monitor:
             return self._error("<promote>", "", e)
         self.last_error.pop("<promote>", None)
         return [
-            Event("<promote>", p.dataset, f"promoted ({p.mode}): {p.reads:.1f} reads >= {p.threshold}")
+            Event(
+                "<promote>", p.dataset, f"promoted ({p.mode}): {p.reads:.1f} reads >= {p.threshold}"
+            )
             for p in done
         ]

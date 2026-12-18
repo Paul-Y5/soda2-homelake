@@ -64,6 +64,19 @@ class _GlobFileConnector(Connector):
             return os.path.basename(item.key), read_url(item.key)
         return None
 
+    def replay_many(self, con: duckdb.DuckDBPyConnection, store, keys: list[str]):
+        """Several bronze copies in ONE reader call: DuckDB scans the files in parallel
+        and sniffs once, as for the source's own glob (a lazy dataset's query)."""
+        if type(self).relation is not _GlobFileConnector.relation:
+            return None  # read in Python (Excel, PDF, ...): one replay per copy
+        if self.extension:
+            con.execute(f"INSTALL {self.extension}; LOAD {self.extension}")
+        urls = ", ".join(f"'{store.url(k)}'" for k in keys)
+        opts = {"union_by_name": True, **self.spec.options}
+        args = "".join(f", {k} = {v!r}" for k, v in opts.items())
+        return con.sql(f"SELECT * FROM {self.reader}([{urls}]{args})")
+
+
 
 class _PyFileConnector(_GlobFileConnector):
     """Files read in Python (not by DuckDB). src: local path or file-like."""

@@ -34,8 +34,8 @@ class LakeMismatch(Exception):
 
 
 ALL_TABLES = (
-    "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
-    "hl.read_leases, hl.quarantine, hl.partition_stats", "hl.native_reads"
+    ("hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
+    "hl.read_leases, hl.quarantine, hl.partition_stats, hl.native_reads"),
 )
 
 
@@ -150,7 +150,6 @@ class Catalog:
             cur.execute("UPDATE hl.datasets SET layer = %s WHERE name = %s", (layer, dataset))
             if cur.rowcount == 0:
                 raise KeyError(dataset)
-
 
     def current_schema(self, dataset: str) -> tuple[int, Schema]:
         """Return (version, columns). Version 0 + [] if the dataset is new."""
@@ -552,4 +551,3 @@ class Catalog:
             )
             row = cur.fetchone()
             return float(row[0]) if row else 0.0
-

@@ -157,6 +157,13 @@ class QueryService:
                     leases.append(lease)
                     snap = self.catalog.snapshot(ds, snap_id)
                 _, cols = self._schema_at(ds, snap)
+
+                if self.catalog.layer(ds) == Layer.BRONZE.value:  # lazy, not promoted
+                    self._bronze_view(con, ds, snap.snapshot_id, cols)
+                    if count and ds not in as_of:
+                        self.catalog.record_native_read(ds, settings.reads_half_life_seconds)
+                    continue
+
                 urls = [self.store.url(f.path) for f in snap.files]
                 try:
                     con.execute(snapshot_view_sql(ds, snap, urls, cols))
@@ -189,8 +196,39 @@ class QueryService:
             schema = self.catalog.schema_version(dataset, snap.schema_version)
         return snap.schema_version, [c for c, _ in schema]
 
+    def _bronze_view(self, con, ds: str, snapshot_id: int, cols: list[str]) -> None:
+        """A lazy dataset: view `ds` over its bronze copies, read in their native format
+        with the connector that made them (as `homelake rebuild` does). Only the appends
+        up to `snapshot_id`, so time travel works too; columns as in that schema."""
+        by_source: dict[str, tuple[SourceSpec, list[str]]] = {}
+        for snap, s in self.catalog.ingest_log(ds):
+            if snap > snapshot_id:
+                break
+            spec = SourceSpec(name=s["source"], kind=s["kind"], uri="", options=s["options"])
+            by_source.setdefault(spec.name, (spec, []))[1].append(s["bronze"])
+        views = []
+        for spec, keys in by_source.values():
+            connector = connector_for(spec)
+            rel = connector.replay_many(con, self.store, keys)
+            rels = [rel] if rel is not None else [connector.replay(con, self.store, k) for k in keys]
+            for rel in rels:
+                view = f"_bronze_{ds}_{len(views)}"
+                if spec.kind == "api":  # replay registers one table per source: copy it
+                    con.register(view, rel.to_arrow_table())
+                else:
+                    rel.create_view(view)
+                views.append(view)
+        # UNION BY NAME: a column added by a later schema is NULL in older copies
+        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "{v}"' for v in views)
+        select = ", ".join(f'"{c}"' for c in cols)
+        con.execute(f'CREATE OR REPLACE TEMP VIEW "{ds}" AS SELECT {select} FROM ({union})')
+
     def _federate_all(
-        self, con: duckdb.DuckDBPyConnection, wanted: Callable[[str], bool] = lambda _: True, ingested: set[str] = frozenset(), count: bool = False
+        self,
+        con: duckdb.DuckDBPyConnection,
+        wanted: Callable[[str], bool] = lambda _: True,
+        ingested: set[str] = frozenset(),
+        count: bool = False,
     ) -> None:
         """Federated sources -> read in place.
 
@@ -224,7 +262,7 @@ class QueryService:
                 self.skipped[spec.name] = str(e).splitlines()[0]
                 continue
             by_dataset.setdefault(spec.dataset, []).append(src_view)
-        
+
         if count:
             auto = {s.dataset for s in self.federated if s.mode == "auto"}
             for ds in auto & set(by_dataset):

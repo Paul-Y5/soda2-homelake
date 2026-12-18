@@ -40,8 +40,12 @@ def ingest_item(
     dataset: str,
     item: SourceItem,
     partition_by: list[str] | None = None,
+    lazy: bool = False,
 ) -> IngestResult:
     """Ingest one source item as one append commit.
+
+    lazy: stop after bronze and the schema check, and commit an append with no files.
+    Once a dataset is bronze, every item it gets is lazy; once silver, none is.
 
     1. bronze: copy the raw item as-is, then read that copy, not the source: silver
        always matches its bronze copy, even if the source changes meanwhile. Items
@@ -61,10 +65,18 @@ def ingest_item(
     buffer (micro-batch until N MB or T seconds) and compare "prevent" vs "cure"
     (compaction) in experiment E3.
     """
-    catalog.ensure_dataset(dataset, partition_by)
+    layer = catalog.layer(dataset)
+    lazy = layer == Layer.BRONZE.value or (lazy and layer is None)
+    catalog.ensure_dataset(
+        dataset, partition_by, Layer.BRONZE.value if lazy else Layer.SILVER.value
+    )
+
     bronze = _bronze_copy(store, connector, dataset, item)
+    if lazy and bronze is None:
+        raise ValueError(f"{connector.spec.name}: {connector.kind} has no bronze copy, use auto")
+
     try:
-        return _ingest_copy(con, catalog, store, connector, dataset, item, partition_by, bronze)
+        return _ingest_copy(con, catalog, store, connector, dataset, item, partition_by, bronze, lazy)
     except BaseException as e:
         # Nothing was committed. GC never touches bronze, so a bad file retried by the
         # monitor would leave one more copy behind on every poll.
@@ -86,6 +98,7 @@ def _ingest_copy(
     item: SourceItem,
     partition_by: list[str] | None,
     bronze: str | None,
+    lazy = False,
 ) -> IngestResult:
     """Steps 2-4 of ingest_item, reading the bronze copy if there is one."""
     if bronze is not None:
@@ -108,9 +121,13 @@ def _ingest_copy(
         decision = Decision.EVOLVE
 
     ingest_id = uuid.uuid4().hex
-    files = write_files(
-        con, store, dataset, rel, dict(plan.merged), partition_by or [], version, ingest_id
-    )
+    if lazy:  # the bronze copy is the data until promotion
+        files = []
+    else:
+        files = write_files(
+            con, store, dataset, rel, dict(plan.merged), partition_by or [], version, ingest_id
+        )
+
     try:
         # Provenance: `homelake rebuild` replays the bronze copy with this connector.
         spec = connector.spec
@@ -127,7 +144,10 @@ def _ingest_copy(
     except BaseException:
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
-    return IngestResult(item.key, decision, snapshot_id, sum(f.row_count for f in files))
+    
+    rows = rel.count("*").fetchall()[0][0] if lazy else sum(f.row_count for f in files)
+    return IngestResult(item.key, decision, snapshot_id, rows)
+
 
 
 def _bronze_copy(

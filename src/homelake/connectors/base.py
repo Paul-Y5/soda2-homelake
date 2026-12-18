@@ -50,6 +50,13 @@ class Connector(ABC):
         relation() reads the original (ingestion and `homelake rebuild`)."""
         raise NotImplementedError(f"{self.kind}: no bronze copy to replay")
 
+    def replay_many(
+        self, con: duckdb.DuckDBPyConnection, store: ObjectStore, keys: list[str]
+    ) -> duckdb.DuckDBPyRelation | None:
+        """Several bronze copies as one relation, columns matched by name; None if
+        this connector can only replay them one by one."""
+        return None
+
     def schema(self, con: duckdb.DuckDBPyConnection, item: SourceItem) -> Schema:
         rel = self.relation(con, item)
         return list(zip(rel.columns, [str(t) for t in rel.types], strict=True))

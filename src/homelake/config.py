@@ -34,7 +34,7 @@ class Settings:
 
 settings = Settings()
 
+
 def promote_threshold(kind: str) -> int:
     """Reads that pay for converting a source of this kind (ski rental: rent = what one native read costs over Parquet, buy = one conversion; buy once the rent paid equals its price)."""
     return int(os.getenv(f"PROMOTE_READS_{kind.upper()}", settings.promote_reads))
-

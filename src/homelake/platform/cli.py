@@ -404,7 +404,7 @@ def cmd_rebuild(args) -> int:
     catalog, store = _open()
     if catalog.layer(args.dataset) == "gold":
         return _gold_build(args, args.dataset, None)
-    
+
     if catalog.layer(args.dataset) == Layer.BRONZE.value:
         raise ValueError(f"{args.dataset} is lazy (bronze only): `homelake promote {args.dataset}`")
 
@@ -414,6 +414,7 @@ def cmd_rebuild(args) -> int:
         f"{res.rows} rows (was {res.rows_before}), snapshot {res.snapshot_id}"
     )
     return 0
+
 
 def cmd_promote(args) -> int:
     """Native auto/lazy datasets read often enough -> Parquet (ingestion.promotion)."""
@@ -432,7 +433,10 @@ def cmd_promote(args) -> int:
         print(f"{args.dataset}: promoted ({spec.mode})")
         return 0
     done = promote_hot(
-        con, catalog, store, specs,
+        con,
+        catalog,
+        store,
+        specs,
         on_promote=lambda p: print(
             f"{p.dataset}: promoted ({p.mode}), {p.reads:.1f} reads >= {p.threshold}"
         ),
@@ -440,6 +444,7 @@ def cmd_promote(args) -> int:
     if not done:
         print("nothing to promote")
     return 0
+
 
 def cmd_compact(args) -> int:
     catalog, store = _open()

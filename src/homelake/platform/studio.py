@@ -172,7 +172,9 @@ def overview(sources: list[SourceSpec]) -> pd.DataFrame:
     rows = []
     for ds in datasets:
         snap = catalog.snapshot(ds)
-        feeds = [f"{s.name} ({s.kind})" for s in sources if s.dataset == ds and s.mode != "federate"]
+        feeds = [
+            f"{s.name} ({s.kind})" for s in sources if s.dataset == ds and s.mode != "federate"
+        ]
         rows.append(
             {
                 "dataset": ds,
