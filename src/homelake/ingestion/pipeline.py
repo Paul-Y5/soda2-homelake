@@ -15,7 +15,15 @@ import duckdb
 
 from homelake.catalog import Catalog, CommitConflict, LayerChanged, ingest_id_of
 from homelake.connectors import Connector, SourceItem, connector_for
-from homelake.models import INGEST_ID, DataFile, Layer, Schema, SourceSpec
+from homelake.models import (
+    INGEST_ID,
+    ChangeKind,
+    DataFile,
+    Layer,
+    Schema,
+    SchemaChange,
+    SourceSpec,
+)
 from homelake.schema import decide, diff_schemas
 from homelake.schema.policy import Decision
 from homelake.storage import ObjectStore
@@ -117,8 +125,13 @@ def _ingest_copy(
 
     version, current = catalog.current_schema(dataset)
     plan = decide(current, diff_schemas(current, incoming), incoming)
-    if plan.decision is Decision.QUARANTINE:
-        catalog.quarantine(dataset, item.key, plan.changes)
+    changes = plan.changes
+    if plan.decision is not Decision.QUARANTINE:
+        changes = _lossy_to_double(
+            con, catalog, store, dataset, rel, current, incoming, plan.merged
+        )
+    if plan.decision is Decision.QUARANTINE or changes:
+        catalog.quarantine(dataset, item.key, changes)
         return IngestResult(item.key, Decision.QUARANTINE, None, 0)
 
     decision = Decision.ACCEPT
@@ -193,6 +206,46 @@ def _bronze_copy(
         store.put_bytes(prefix + name, data)
         return prefix + name
     return None
+
+
+DOUBLE_EXACT = 2**53  # integers above this do not all fit a DOUBLE's 53-bit mantissa
+
+
+def _lossy_to_double(
+    con: duckdb.DuckDBPyConnection,
+    catalog: Catalog,
+    store: ObjectStore,
+    dataset: str,
+    rel: duckdb.DuckDBPyRelation,
+    current: Schema,
+    incoming: Schema,
+    merged: Schema,
+) -> list[SchemaChange]:
+    """BIGINT -> DOUBLE is lossless only up to 2^53. The incoming batch is cast to a
+    DOUBLE column (its BIGINT sniffed narrower), or the stored BIGINT values are read
+    as DOUBLE once the column widens: check the largest value that would be converted.
+    Returns one INCOMPATIBLE_TYPE change per lossy column (the batch is quarantined).
+    A lazy dataset has no Parquet files yet: only the incoming batch is checked."""
+    cur, inc, out = dict(current), dict(incoming), dict(merged)
+    lossy: list[SchemaChange] = []
+    for col, target in out.items():
+        if target.upper() != "DOUBLE":
+            continue
+        sources = []
+        if inc.get(col, "").upper() == "BIGINT":
+            sources.append(rel)
+        if cur.get(col, "").upper() == "BIGINT":
+            urls = [store.url(f.path) for f in catalog.snapshot(dataset).files]
+            if urls:
+                sources.append(con.read_parquet(urls, union_by_name=True))
+        for src in sources:
+            ((top,),) = src.aggregate(f'max(abs("{col}"::HUGEINT))').fetchall()
+            if top is not None and top > DOUBLE_EXACT:
+                lossy.append(
+                    SchemaChange(ChangeKind.INCOMPATIBLE_TYPE, col, cur.get(col), inc.get(col))
+                )
+                break
+    return lossy
 
 
 def write_files(
