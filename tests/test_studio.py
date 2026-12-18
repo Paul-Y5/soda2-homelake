@@ -5,7 +5,6 @@ import os
 import time
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 pytest.importorskip("streamlit")
@@ -19,7 +18,7 @@ from homelake.platform.live import CompactJob, IngestJob, QueryLoop
 from homelake.platform.sources import load_sources
 
 APP = str(Path(cli.__file__).with_name("studio.py"))
-TABS = ["SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
+TABS = ["Home", "SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
 
 
 def tab(at, label):
@@ -272,14 +271,15 @@ def test_studio_catalog(lake):
     assert ov.loc["s", "layer"] == "silver" and ov.loc["s", "sources"] == "s (csv)"
     assert ov.loc["s", "snapshot"] == FILES and ov.loc["s", "files"] == FILES
     assert ov.loc["s", "rows"] == FILES and ov.loc["g", "layer"] == "gold"
-    assert ov.loc["gone", "layer"] == "federated" and pd.isna(ov.loc["gone", "files"])
+    assert "gone" not in ov.index  # federated: its own table, no snapshots or files
+    assert t.dataframe[1].value["source"].tolist() == ["gone (csv)"]
 
     at.selectbox(key="k_dataset").set_value("s").run()
     t = tab(at, "Catalog")
-    snaps = t.dataframe[1].value
+    snaps = t.dataframe[2].value
     assert snaps["snapshot"].tolist() == list(range(FILES, 0, -1))
     assert set(snaps["operation"]) == {"append"}
-    assert t.dataframe[2].value["version"].tolist() == [1]
+    assert t.dataframe[3].value["version"].tolist() == [1]
 
     at.selectbox(key="k_dataset").set_value("g").run()
     assert "Up to date" in tab(at, "Catalog").success[0].value

@@ -1,85 +1,42 @@
 # Platform
 
-> **Status:** CLI implemented; Studio implemented with the SQL, Catalog, Ingest, Compaction and Lineage tabs (`platform/studio.py`).
-
-Assignment bullet:
-
 > *Develop a platform that implements and demonstrates the proposed mechanisms, enabling integrated SQL querying across heterogeneous data sources.*
 
-This bullet asks for two things. The platform must **implement** the mechanisms (the `homelake` package) and it must **demonstrate** them (something you can watch working in class). HomeLake answers both with a single SQL entry point and two front-ends.
+The `homelake` package implements the mechanisms; two front-ends over the same library demonstrate them: the CLI (`platform/cli.py`) and HomeLake Studio, a Streamlit UI (`platform/studio.py`, light theme by default).
 
-## 1. What "integrated SQL" means in HomeLake
+## 1. Integrated SQL
 
-A single DuckDB session where everything is a table:
+One DuckDB session where everything is a table:
 
-| Namespace | What it is | Example |
+| Name | What it is | Example |
 |---|---|---|
-| `<dataset>` | Ingested data: a view over a **pinned snapshot** of Parquet files | `sales_csv` |
-| `<gold>` | A curated table materialized from SQL (`homelake gold`), queried like any dataset | `by_channel` |
-| `<source>` (federated) | Read in place: CSV/JSON/Parquet glob, PostgreSQL table | `crm.public.customers` |
-| `hl.*` | The catalog itself, read-only | `hl.snapshots`, `hl.schema_versions`, `hl.data_files`, `hl.quarantine` |
+| `<dataset>` | Ingested data: a view over a **pinned snapshot** of Parquet files | `household` |
+| `<gold>` | A table materialized from SQL (`homelake gold`) | `by_room` |
+| `<source>` | Federated: read in place (file glob, PostgreSQL table or REST API) | `meter_daily`, `home_db.home.device_state`, `energy_price` |
+| `hl.*` | The catalog, read-only | `hl.snapshots`, `hl.schema_versions`, `hl.data_files`, `hl.quarantine` |
 
-So a single query can mix data and metadata:
+Each source is ingested or federated, as declared in `homelake.toml`; E1 measures the trade-off. The `auto` and `lazy` modes start native and convert once read often enough (`homelake promote`, or the monitor); E5 measures them.
 
-```sql
--- Revenue per customer segment: Parquet (ingested CSV) + live PostgreSQL
--- (needs a public.customers table in the crm database; nothing creates it)
-SELECT c.segment, sum(s.amount)
-FROM sales_csv s JOIN crm.public.customers c USING (customer_id)
-GROUP BY 1;
+## 2. Studio tabs
 
--- Which schema version did each file come from? (data + catalog)
-SELECT f.partition, f.schema_version, count(*) AS files
-FROM hl.data_files f WHERE f.removed_snapshot IS NULL GROUP BY 1, 2;
-```
-
-**Ingest vs federate** is declared per source in `homelake.toml` (`mode = "ingest" | "federate"`). Experiment E1 measures latency federated vs ingested as data grows.
-
-## 2. Front-ends
-
-| Front-end | Use | Where |
+| Tab | Shows | Requirement |
 |---|---|---|
-| **CLI** `homelake …` | **Built first (core).** Demo, experiments, CI | `platform/cli.py` |
-| **HomeLake Studio** (Streamlit) | Web UI for the presentation: SQL, Catalog, Ingest, Compaction, Lineage | `platform/studio.py` |
-
-The CLI is enough for the demo: `hl.*` tables cover sources, schema versions, files and quarantine. Both front-ends call the same `homelake` library, so the Studio adds no new logic.
-
-The Studio tabs:
-
-| Tab | Shows | Brief point |
-|---|---|---|
-| **SQL** | Editor + result table over datasets, federated sources and `hl.*`, cross-source joins; "As of" runs it over earlier snapshots (`weather=3`) | Integrated SQL across heterogeneous sources, time travel |
-| **Catalog** | Every dataset (layer, sources, snapshot, files, rows); for one, its snapshots and schema versions; for gold, its SQL and whether an input changed since the last build | Snapshots, schema evolution, gold freshness |
-| **Ingest** | The sources in `homelake.toml`; add one (checked by reading one item), remove one, "Ingest" one or all now, with a live log | Adding heterogeneous sources, incremental ingestion |
-| **Compaction** | File count per partition, a "Compact" button, a background query loop showing 0 errors | Compaction without disrupting queries (the tab does not run GC, so replaced files stay on disk; E4 is what tests read leases) |
-| **Lineage** | A row traced to its silver file, ingestion, bronze copy and source (gold: its SQL and inputs) | Provenance across the pipeline |
-
-Quarantine stays in the CLI or the SQL tab (`hl.quarantine`). The Ingest tab runs ingestion once per click: continuous polling stays in `homelake monitor`, so nothing changes the lake by itself during a demo.
+| **Home** | Charts of the household data (power by hour per meter, energy per meter and per month, today's price), appliance states; each names its source: ingested or federated, real or synthetic | Unified SQL over heterogeneous sources |
+| **SQL** | Editor with example cross-source queries; "As of" runs a query over earlier snapshots | Integrated SQL, time travel |
+| **Catalog** | Datasets in the lake and federated sources; for one dataset, its snapshots and schema versions; for gold, its SQL and freshness | Snapshots, schema evolution |
+| **Ingest** | Add, check and remove sources; ingest one or all now, with a live log | Heterogeneous sources |
+| **Compaction** | Compactor's plan per partition, "Compact now", a background query loop (files, latency, errors) | Compaction without disrupting queries |
+| **Lineage** | A row traced to its silver file, ingestion, bronze copy and source (gold: SQL and inputs) | Provenance |
 
 ## 3. Demo script (≈5 min)
 
-Written for the CLI. With the Studio, steps 2–4 use the *Ingest*, *SQL* and *Catalog* tabs, step 5 uses the *Compaction* tab, and the *Lineage* tab traces a row after step 7.
+With the Studio, steps 2–6 use the Ingest, Home, SQL and Catalog tabs, step 7 the Compaction tab; Lineage traces a row at the end.
 
 1. `docker compose up -d && homelake init`
-2. Drop CSV + JSON files into `data/raw/`, then `homelake ingest`. Run a join with PostgreSQL.
-3. Add a column to new CSV files, then ingest. `SELECT * FROM hl.schema_versions` shows v2 (`add_column`). Old and new rows are both queryable.
-4. Send a file with an incompatible type. It shows up in `hl.quarantine`. Queries are unaffected.
-5. Generate 5k small files and count them in `hl.data_files`. Start the query loop and compact. File count drops, latency drops, and errors stay at 0.
-6. Time travel: `homelake sql --as-of sales_csv=<old snapshot> "SELECT count(*) FROM sales_csv"` (Studio: the "As of" box).
-7. Gold: `homelake gold by_channel "SELECT channel, sum(amount) FROM sales_csv GROUP BY 1"`, ingest more, then `homelake gold --stale` refreshes it.
-
-## 4. Where to innovate (platform-level)
-
-Only the two cheap ideas are kept:
-
-| Idea | Value | Effort |
-|---|---|---|
-| **Catalog as SQL** (`hl.*` tables joinable with data) | Makes the internals observable. Strong for the report. | Low |
-| **Time travel** (`--as-of DS=N`, Studio "As of") | Falls out of snapshots for free. Shows Req. 5 visually. | Low |
-
-## 5. Out of scope / future work
-
-- Authentication and multi-user access.
-- A custom SQL parser. DuckDB is the engine; time travel inside the SQL text (`FROM ds AS OF 42`) would need a small rewrite and is future work.
-- Studio: running GC from the Compaction tab, and per-partition read counts (today a query counts as a read of every partition of the datasets it references).
-- Smart Home ingestion as a real deployment (the experiments use synthetic smart-home data).
+2. `python experiments/datagen.py --real && homelake ingest`: 2 M real readings (CSV), real meter rooms, synthetic tariffs.
+3. Run "Should the water heater run now?" (SQL examples): federated PostgreSQL, Parquet and API joined with ingested CSV. `datagen.py --state` changes the appliance states; the next query sees them without ingesting.
+4. Schema evolution: `events` already went v1 → v2 (`--drift add`: a `battery` column). `datagen.py --files 2 --drift widen --out data/raw/events`, ingest; the Catalog shows v3 (`value` BIGINT → DOUBLE) and old rows still answer.
+5. Quarantine: `datagen.py --files 1 --drift break --out data/raw/events`, ingest; the file lands in `hl.quarantine` and queries are unaffected.
+6. Time travel: `homelake sql --as-of events=1 "SELECT count(*) FROM events"` (Studio: "As of").
+7. Compaction: `datagen.py --files 2000 --out data/raw/events`, ingest, start the query loop and compact: files drop, errors stay at 0.
+8. Gold: `homelake gold by_room "SELECT room, count(*) AS n FROM events GROUP BY 1"`; ingest more events, then `homelake gold --stale` refreshes it.

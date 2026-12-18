@@ -1,6 +1,8 @@
 # Source declarations. Copy to homelake.toml.
 # mode = "ingest"   -> materialized into Parquet (schema evolution + compaction apply)
 # mode = "federate" -> queried in place (always fresh, no copy)
+# mode = "auto"     -> queried in place until read PROMOTE_READS times (default 4), then ingested
+# mode = "lazy"     -> copied to bronze only; silver is built once read PROMOTE_READS times
 # The same source can be declared both ways to compare latency/freshness.
 # dataset = "x"    -> dataset the source feeds (default: the source name). Several sources
 #                     can share one, e.g. CSV + JSON files of the same entity.
@@ -22,17 +24,6 @@ kind = "csv"
 uri = "data/raw/events/**/*.csv"
 mode = "ingest"
 dataset = "events"
-
-[sources.products_parquet]
-kind = "parquet"
-uri = "data/raw/products/*.parquet"
-mode = "federate"
-
-[sources.crm]
-kind = "postgres"
-uri = "postgresql://homelake:homelake@localhost:5432/homelake"
-mode = "federate"
-options = { tables = ["public.customers"] }
 
 # ---- Home context APIs (free, no key). Location: Aveiro. All times in UTC. ----
 # Outdoor weather around the home (Open-Meteo).
@@ -64,3 +55,32 @@ options = { time_column = "unix_seconds" }
 # uri = "s3://sources/sales/*.csv"
 # mode = "ingest"
 # dataset = "sales_csv"
+
+# ---- Real household consumption (UCI, CC BY 4.0). Get it with experiments/datagen.py --real ----
+# One house, one reading per minute (2006-2010), one CSV per month.
+[sources.household]
+kind = "csv"
+uri = "data/raw/household/*.csv"
+mode = "ingest"
+
+[sources.meters]        # real: meter -> room, from the UCI description
+kind = "csv"
+uri = "data/raw/household-meters/*.csv"
+mode = "ingest"
+
+[sources.tariffs]       # synthetic, illustrative: hour -> cents per kWh
+kind = "csv"
+uri = "data/raw/household-tariffs/*.csv"
+mode = "ingest"
+
+# Federated home sources: read in place on every query.
+[sources.meter_daily]   # real (UCI, aggregated): kWh per day and meter, already Parquet
+kind = "parquet"
+uri = "data/raw/household-daily/*.parquet"
+mode = "federate"
+
+[sources.home_db]       # synthetic: live appliance states, as a home automation hub's DB
+kind = "postgres"
+uri = "postgresql://homelake:homelake@localhost:5432/homelake"
+mode = "federate"
+options = { tables = ["home.device_state"] }

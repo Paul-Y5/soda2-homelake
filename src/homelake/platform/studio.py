@@ -3,7 +3,9 @@
 Run: homelake studio   (needs: uv sync --extra studio). Listens on localhost only:
 the SQL editor can read and write files on this machine.
 
-Tabs (each one shows a requirement, so the presentation follows them):
+Tabs: Home shows what the smart-home data says; the others each show a requirement,
+so the presentation follows them:
+  Home        interpretive charts of the household data (ingested and federated)
   SQL         one editor over the lake, federated sources and the catalog (hl.*),
               now or as of earlier snapshots (time travel)
   Catalog     every dataset with its snapshots and schema versions; gold datasets
@@ -31,7 +33,7 @@ from homelake.compaction.compactor import Compactor
 from homelake.compaction.scorer import POLICIES, score
 from homelake.connectors import REGISTRY
 from homelake.models import SourceSpec
-from homelake.platform import cli
+from homelake.platform import cli, dashboard
 from homelake.platform.live import CompactJob, IngestJob, QueryLoop
 from homelake.platform.sources import (
     add_source,
@@ -92,9 +94,145 @@ except Exception as e:  # noqa: BLE001 - catalog down, other lake: say so and st
     st.stop()
 
 st.caption(f"lake: {store.location}")
-tab_sql, tab_catalog, tab_ingest, tab_compact, tab_lineage = st.tabs(
-    ["SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
+tab_home, tab_sql, tab_catalog, tab_ingest, tab_compact, tab_lineage = st.tabs(
+    ["Home", "SQL", "Catalog", "Ingest", "Compaction", "Lineage"]
 )
+
+
+# ---- Home ---------------------------------------------------------------------
+
+
+@st.cache_data(show_spinner=False)
+def lake_query(sql: str, snapshots: tuple) -> pd.DataFrame:
+    """Ingested data: cached until one of its datasets gets a new snapshot."""
+    return query_service().sql(sql).to_pandas()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def live_query(sql: str) -> pd.DataFrame:
+    """Federated data: read in place, at most a minute old."""
+    return query_service().sql(sql).to_pandas()
+
+
+def snaps(*names: str) -> tuple:
+    return tuple(catalog.current_snapshot_id(n) if n in datasets else None for n in names)
+
+
+def chart_row(widths: list[int], charts: list[tuple]) -> None:
+    """Charts side by side, then their "Data" tables in a row of their own, so the
+    expanders line up whatever each chart's height. A chart is (title, source, fetch,
+    draw): a title saying what it shows, its source, and a data table behind it."""
+    frames = []
+    for col, (title, source, fetch, draw) in zip(st.columns(widths), charts, strict=True):
+        with col:
+            st.markdown(f"**{title}**")
+            st.caption(source)
+            try:
+                df = fetch()
+            except Exception as e:  # noqa: BLE001 - source missing or down: say so, keep the page
+                st.info(f"Not available: {str(e).splitlines()[0]}")
+                df = None
+            if df is not None and df.empty:
+                st.info("No rows yet.")
+            elif df is not None:
+                st.altair_chart(draw(df), use_container_width=True)
+            frames.append(df)
+    for col, df in zip(st.columns(widths), frames, strict=True):
+        if df is not None and not df.empty:
+            with col, st.expander("Data"):
+                st.dataframe(df, hide_index=True)
+
+
+with tab_home:
+    if "household" not in datasets:
+        st.info(
+            "No household data yet: `uv run python experiments/datagen.py --real`, "
+            "then `uv run homelake ingest`."
+        )
+    else:
+        now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+        # the configured base wins (`homelake studio` sets light); else follow the browser
+        base = st.get_option("theme.base") or st.context.theme.type
+        theme = dashboard.DARK if base == "dark" else dashboard.LIGHT
+        h = snaps("household")
+        k = st.columns(4)
+        try:
+            kpi = lake_query(dashboard.KPI_SQL, h).iloc[0]
+            k[0].metric("Energy recorded (MWh)", f"{kpi.kwh / 1000:,.1f}")
+            k[1].metric(
+                "Days of readings",
+                f"{kpi.days:,}",
+                help=f"{kpi['first']:%d %b %Y} to {kpi['last']:%d %b %Y}",
+            )
+        except Exception as e:  # noqa: BLE001
+            k[0].metric("Energy recorded (MWh)", "-", help=str(e).splitlines()[0])
+        try:
+            p_now, p_avg = dashboard.price_now(live_query(dashboard.PRICE_SQL), now)
+            k[2].metric(
+                "Price now (EUR/MWh)",
+                "-" if p_now is None else f"{p_now:.0f}",
+                None if p_now is None else f"{p_now - p_avg:+.0f} vs average",
+                delta_color="inverse",
+                help="Day-ahead price, Portugal (energy_price: API, federated, real)",
+            )
+        except Exception as e:  # noqa: BLE001
+            k[2].metric("Price now (EUR/MWh)", "-", help=str(e).splitlines()[0])
+        try:
+            state = live_query(dashboard.STATE_SQL)
+            k[3].metric(
+                "Appliances on",
+                f"{int(state.is_on.sum())} of {len(state)}",
+                help="home_db: PostgreSQL, federated, synthetic",
+            )
+        except Exception as e:  # noqa: BLE001
+            state = None
+            k[3].metric("Appliances on", "-", help=str(e).splitlines()[0])
+        if st.button("Refresh live sources", key="h_refresh"):
+            live_query.clear()
+            st.rerun()
+
+        chart_row(
+            [3, 2],
+            [
+                (
+                    "Average power by hour of day, per meter",
+                    "household: CSV, ingested, real (UCI, 2006-2010)",
+                    lambda: lake_query(dashboard.PROFILE_SQL, h),
+                    lambda df: dashboard.profile_chart(df, theme),
+                ),
+                (
+                    "Energy per meter, 2006-2010",
+                    "household × meters: CSV, ingested, real",
+                    lambda: lake_query(dashboard.ROOMS_SQL, snaps("household", "meters")),
+                    lambda df: dashboard.rooms_chart(df, theme),
+                ),
+            ],
+        )
+        chart_row(
+            [1, 1],
+            [
+                (
+                    "Energy per month",
+                    "meter_daily: Parquet, federated, real (UCI, per day); grey: under 28 days",
+                    lambda: live_query(dashboard.MONTHLY_SQL),
+                    lambda df: dashboard.monthly_chart(df, theme),
+                ),
+                (
+                    "Day-ahead electricity price, Portugal",
+                    "energy_price: API, federated, real (Energy-Charts); times in UTC",
+                    lambda: live_query(dashboard.PRICE_SQL),
+                    lambda df: dashboard.price_chart(df, now, theme),
+                ),
+            ],
+        )
+        st.markdown("**Appliance states now**")
+        st.caption("home_db.home.device_state: PostgreSQL, federated, synthetic")
+        if state is not None:
+            st.dataframe(
+                state.assign(is_on=state.is_on.map({True: "● on", False: "○ off"})),
+                hide_index=True,
+                column_config={"is_on": "state", "power_w": "W", "updated_at": "updated"},
+            )
 
 
 # ---- SQL ----------------------------------------------------------------------
@@ -131,11 +269,24 @@ with tab_sql:
         rows.append({"name": "hl.*", "kind": "catalog (read-only)"})
         st.dataframe(pd.DataFrame(rows), hide_index=True)
 
-    default = (
-        f'SELECT * FROM "{datasets[0]}" LIMIT 20' if datasets else "SELECT * FROM hl.snapshots"
+    if "sql_query" not in st.session_state:
+        st.session_state.sql_query = (
+            f'SELECT * FROM "{datasets[0]}" LIMIT 20' if datasets else "SELECT * FROM hl.snapshots"
+        )
+
+    def use_example() -> None:
+        st.session_state.sql_query = dashboard.EXAMPLES[st.session_state.sql_example]
+
+    st.selectbox(
+        "Example",
+        list(dashboard.EXAMPLES),
+        index=None,
+        placeholder="Pick an example query (cross-source joins, catalog)",
+        key="sql_example",
+        on_change=use_example,
     )
     with st.form("sql"):
-        query = st.text_area("Query", default, height=140)
+        query = st.text_area("Query", key="sql_query", height=200)
         as_of = st.text_input(
             "As of (time travel)",
             key="sql_asof",
@@ -167,8 +318,12 @@ def sources_or_none() -> list[SourceSpec] | None:
         return None
 
 
+def size(n: int) -> str:
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{n / 1024:.1f} KB"
+
+
 def overview(sources: list[SourceSpec]) -> pd.DataFrame:
-    fed = {s.dataset: s for s in sources if s.mode in ("federate", "auto")}
+    """Datasets in the lake (bronze, silver and gold): snapshots, schema version, files."""
     rows = []
     for ds in datasets:
         snap = catalog.snapshot(ds)
@@ -185,14 +340,25 @@ def overview(sources: list[SourceSpec]) -> pd.DataFrame:
                 "schema version": snap.schema_version,
                 "files": len(snap.files),
                 "rows": sum(f.row_count for f in snap.files),
-                "MB": round(sum(f.size_bytes for f in snap.files) / 1024 / 1024, 2),
+                "size": size(sum(f.size_bytes for f in snap.files)),
             }
         )
-    for name, s in fed.items():
-        shown = f"{s.name}.*" if s.kind == "postgres" else name
-        rows.append({"dataset": shown, "layer": "federated", "sources": f"{s.name} ({s.kind})"})
-    ints = ["snapshot", "schema version", "files", "rows"]
-    return pd.DataFrame(rows).astype({c: "Int64" for c in ints})  # federated: empty, not NaN
+    return pd.DataFrame(rows)
+
+
+def federated_table(sources: list[SourceSpec]) -> pd.DataFrame:
+    """Federated sources: read in place, so no snapshots, versions or files to show."""
+    return pd.DataFrame(
+        [
+            {
+                "query as": f"{s.name}.<schema>.<table>" if s.kind == "postgres" else s.dataset,
+                "source": f"{s.name} ({s.kind})",
+                "uri": s.uri,
+            }
+            for s in sources
+            if s.mode == "federate" or (s.mode == "auto" and s.dataset not in datasets)
+        ]
+    )
 
 
 def history(dataset: str) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -219,9 +385,19 @@ with tab_catalog:
     if not datasets and not sources:
         st.info("The catalog is empty: add a source in the Ingest tab, then ingest it.")
     else:
-        st.dataframe(overview(sources), hide_index=True)
+        if datasets:
+            st.caption("In the lake: each ingest or compaction is a snapshot")
+            st.dataframe(overview(sources), hide_index=True)
+        fed = federated_table(sources)
+        if not fed.empty:
+            st.caption("Federated: read in place on every query, so always fresh (no snapshots)")
+            st.dataframe(fed, hide_index=True)
     if datasets:
-        k_dataset = st.selectbox("Dataset", datasets, key="k_dataset")
+        # open on the dataset whose schema evolved most: the history worth showing
+        evolved = max(datasets, key=lambda ds: catalog.snapshot(ds).schema_version)
+        k_dataset = st.selectbox(
+            "Dataset", datasets, index=datasets.index(evolved), key="k_dataset"
+        )
         if catalog.layer(k_dataset) == "gold":
             changed = gold.stale(catalog, k_dataset)
             if changed:
@@ -405,7 +581,8 @@ with tab_compact:
         st.info("No silver dataset yet: ingest one first (`homelake ingest`).")
     else:
         c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
-        dataset = c1.selectbox("Dataset", silver, key="c_dataset")
+        most = max(silver, key=lambda ds: len(catalog.snapshot(ds).files))
+        dataset = c1.selectbox("Dataset", silver, index=silver.index(most), key="c_dataset")
         interval = c2.number_input("Query every (ms)", 50, 5000, 250, 50, key="c_interval")
         policy = c3.selectbox("Policy", POLICIES, key="c_policy")
         min_files = c4.number_input("Min. small files", 2, 1000, 5, key="c_min_files")
@@ -557,8 +734,13 @@ with tab_lineage:
         st.info("No dataset yet: ingest one first (`homelake ingest`).")
     else:
         c1, c2, c3, c4 = st.columns([2, 4, 1, 1])
-        l_dataset = c1.selectbox("Dataset", datasets, key="l_dataset")
-        condition = c2.text_input("Condition (SQL WHERE)", key="l_condition", placeholder="id = 42")
+        first = datasets.index("household") if "household" in datasets else 0
+        l_dataset = c1.selectbox("Dataset", datasets, index=first, key="l_dataset")
+        condition = c2.text_input(
+            "Condition (SQL WHERE)",
+            key="l_condition",
+            placeholder="ts = TIMESTAMP '2008-01-15 08:00:00'  (household) or id = 42",
+        )
         as_of = c3.text_input("As of snapshot", key="l_asof", placeholder="current")
         limit = c4.number_input("Max rows", 1, 100, 5, key="l_limit")
         if st.button("Trace", type="primary", key="l_trace"):
