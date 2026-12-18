@@ -78,12 +78,13 @@ uv run homelake gold by_channel "SELECT channel, sum(amount) FROM sales_csv GROU
 | `homelake init` | Create the catalog tables |
 | `homelake sources` / `source add NAME URI` / `source remove NAME` | List, declare or remove sources in `homelake.toml` |
 | `homelake ingest [SOURCE]` | Ingest new or changed items |
-| `homelake monitor` | Keep ingesting as items appear (Ctrl-C to stop) |
+| `homelake monitor [--no-events]` | Keep ingesting as items appear: local folders on file events, S3 and APIs by polling (Ctrl-C to stop) |
 | `homelake sql "..." [--as-of DS=SNAP]` | Unified SQL query |
 | `homelake shell` | Interactive SQL |
 | `homelake history DATASET` | Schema versions and snapshots |
 | `homelake why DATASET "CONDITION" [--as-of N] [--limit N]` | Where matching rows came from: file, ingestion, bronze copy and original file (gold: the SQL and its inputs) |
 | `homelake rebuild DATASET` | Regenerate silver from bronze (gold: re-run its SQL) |
+| `homelake promote [DATASET]` | Convert hot `auto`/`lazy` datasets to Parquet (or one now, however few its reads) |
 | `homelake gold [NAME [SQL]] [--stale]` | List, build or refresh gold datasets |
 | `homelake compact [DATASET] [--loop]` | Merge small files (`--loop`: run as middleware) |
 | `homelake gc [--dry-run]` | Delete files no snapshot or query needs |
@@ -102,7 +103,7 @@ Each `[sources.<name>]` block in `homelake.toml` is one source:
 | `uri` | A glob (local or `s3://bucket/pattern`), a PostgreSQL DSN or a URL |
 | `mode` | `ingest` (copied to Parquet), `federate` (read in place on every query), `auto` (read in place, ingested once read `PROMOTE_READS` times) or `lazy` (copied to bronze only, silver built once hot); `homelake promote` converts hot datasets |
 | `dataset` | Target dataset (default: the source name); several sources can share one |
-| `options` | Connector options, e.g. `delim`, `tables`, `records_path`, `record_tag` (required for XML), `sheet` (Excel), `time_column`, `partition_by` (ingest only) |
+| `options` | Connector options, e.g. `delim`, `tables` (PostgreSQL: tables to ingest; PDF: `true` reads the PDF's tables, one row per table row, instead of page text), `records_path`, `record_tag` (required for XML), `sheet` (Excel), `time_column`, `partition_by` (ingest only) |
 
 `homelake source add` writes the block for you, guessing `kind` from the URI and checking a sample first.
 

@@ -107,6 +107,24 @@ def gold_datasets(catalog: Catalog) -> list[str]:
     return [ds for ds in catalog.datasets() if catalog.layer(ds) == GOLD]
 
 
+def refresh_order(catalog: Catalog, names: list[str]) -> list[str]:
+    """`names` with every gold dataset after the gold datasets it reads (its last
+    build's inputs), so one pass of `gold --stale` refreshes a chain bottom-up."""
+    deps = {
+        n: set((catalog.last_summary(n, "refresh") or {}).get("inputs", {})) & set(names)
+        for n in names
+    }
+    order: list[str] = []
+    while deps:
+        ready = sorted(n for n, d in deps.items() if not d - set(order))
+        if not ready:  # a cycle (built at different times): keep the name order
+            ready = sorted(deps)
+        order += ready
+        for n in ready:
+            deps.pop(n)
+    return order
+
+
 def stale(catalog: Catalog, name: str) -> dict[str, tuple[int, int | None]]:
     """Inputs whose rows changed since the last build: {dataset: (built from, now)}.
     `now` is None if the input dataset is gone. Compaction and rebuild rewrite files

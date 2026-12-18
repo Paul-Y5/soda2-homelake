@@ -67,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument(
         "--api-interval", type=float, default=API_INTERVAL_S, metavar="SECONDS", help="API sources"
     )
+    m.add_argument(
+        "--no-events", action="store_true", help="poll local folders too, do not watch them"
+    )
     src = sub.add_parser("source").add_subparsers(dest="action", required=True)
     add = src.add_parser("add", help="declare a source in the config file")
     add.add_argument("name")
@@ -225,10 +228,12 @@ def cmd_monitor(args) -> int:
         args.interval,
         args.api_interval,
         check=lambda ds: _check_files(catalog, store, ds),
+        events=not args.no_events,
     )
+    watched = "local folders on file events, " if not args.no_events else ""
     print(
-        f"watching the ingest sources in {args.config}: files every {args.interval:g} s, "
-        f"APIs every {args.api_interval:g} s (Ctrl-C to stop)",
+        f"watching the ingest sources in {args.config}: {watched}files every "
+        f"{args.interval:g} s, APIs every {args.api_interval:g} s (Ctrl-C to stop)",
         flush=True,
     )
     # Stop as cleanly on SIGTERM (docker stop, kill) as on Ctrl-C.
@@ -505,9 +510,13 @@ def cmd_gold(args) -> int:
     catalog, _ = _open()
     names = gold.gold_datasets(catalog)
     if args.stale:
-        todo = [n for n in names if gold.stale(catalog, n)]
-        for name in todo:
-            _gold_build(args, name, None)
+        # Dependencies first; each is checked right before its turn, so a gold dataset
+        # over one refreshed in this pass is seen as stale too.
+        todo = []
+        for name in gold.refresh_order(catalog, names):
+            if gold.stale(catalog, name):
+                _gold_build(args, name, None)
+                todo.append(name)
         if not todo:
             print("every gold dataset is up to date")
         return 0

@@ -1,10 +1,17 @@
-"""Monitor: polls the declared sources, ingests new/changed items as they appear.
+"""Monitor: ingests new/changed items of the declared sources as they appear.
 
-`homelake ingest` is one pass of the same code (ingest_source) over every source.
+Local folders are watched (watchdog: inotify on Linux), so a file is ingested as soon
+as it lands; S3 and APIs are polled. `homelake ingest` is one pass of the same code
+(ingest_source) over every source.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import glob
+import os
+import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -18,6 +25,25 @@ from homelake.models import SourceSpec
 from homelake.storage import ObjectStore, connect
 
 API_INTERVAL_S = 300.0  # APIs change slowly and may rate-limit: do not call them every cycle
+SETTLE_S = 0.5  # after a file event, wait this long without events: the writer is done
+NOT_FILES = ("api", "postgres")  # kinds without a folder to watch
+
+
+def watch_dir(spec: SourceSpec) -> str | None:
+    """The local folder a file source's glob reads from (None: S3, API, database, or a
+    folder that does not exist yet; those are polled)."""
+    if spec.kind in NOT_FILES or spec.uri.startswith("s3://"):
+        return None
+    root = re.split(r"[*?\[]", spec.uri, maxsplit=1)[0]
+    root = root if root.endswith(os.sep) else os.path.dirname(root)
+    root = os.path.abspath(root or ".")
+    return root if os.path.isdir(root) else None
+
+
+def matches(spec: SourceSpec, path: str) -> bool:
+    """Is `path` one of the files the source's glob would discover?"""
+    uri = os.path.abspath(spec.uri)
+    return fnmatch.fnmatch(path, uri) or path in glob.glob(uri, recursive=True)
 
 
 def changed_items(spec: SourceSpec, last_seen: dict[str, str]) -> list[SourceItem]:
@@ -75,16 +101,19 @@ class Event:
 
 
 class Monitor:
-    """Fixed-interval polling (baseline).
+    """Polling, plus file events for local folders.
 
-    Files are polled every `interval_s`, APIs every `api_interval_s`. The source
-    list is re-read every cycle, so `homelake source add` takes effect without a
-    restart. A failing source (API down, bad file) is reported once per new error
-    and retried next time; the others keep going.
+    Files are polled every `interval_s`, APIs every `api_interval_s`. With `events`,
+    each local source's folder is also watched (watchdog): a file created, written
+    or moved there that matches the source's glob makes that source due at once, so
+    run_forever() ingests it within SETTLE_S instead of up to `interval_s` later.
+    Polling stays as the safety net (missed events, S3, APIs). The source list is
+    re-read every cycle, so `homelake source add` takes effect without a restart. A
+    failing source (API down, bad file) is reported once per new error and retried
+    next time; the others keep going.
 
-    EXPLORE: event-driven instead of polling — S3 bucket notifications (RustFS/MinIO
-    support webhooks), inotify for local folders, LISTEN/NOTIFY for PostgreSQL.
-    Measure freshness (time from file landing to queryable) for both.
+    EXPLORE: S3 bucket notifications (RustFS/MinIO webhooks) and LISTEN/NOTIFY for
+    PostgreSQL would make those event-driven too.
     """
 
     def __init__(
@@ -95,6 +124,7 @@ class Monitor:
         interval_s: float = 10.0,
         api_interval_s: float = API_INTERVAL_S,
         check: Callable[[str], None] = lambda dataset: None,
+        events: bool = False,
     ):
         self.load_specs = load_specs
         self.catalog = catalog
@@ -107,10 +137,74 @@ class Monitor:
         self.last_poll: dict[str, float] = {}
         self.last_error: dict[str, str] = {}
         self.con = connect(s3=True)  # long-lived and specs reload: pay httpfs once
+        self.events = events
+        self.wake = threading.Event()  # set by the watcher thread on a matching file event
+        self.dirty: set[str] = set()  # sources with a file event since their last poll
+        self._lock = threading.Lock()
+        self._observer = None
+        self._watched: dict[str, list[SourceSpec]] = {}  # folder -> sources reading it
 
     def due(self, spec: SourceSpec, now: float) -> bool:
+        if spec.name in self.dirty:
+            return True
         period = self.api_interval_s if spec.kind == "api" else self.interval_s
         return now - self.last_poll.get(spec.name, -float("inf")) >= period
+
+    def _watch(self) -> None:
+        """Watch the folders of the current local sources (re-scheduled when they change)."""
+        if not self.events:
+            return
+        folders: dict[str, list[SourceSpec]] = {}
+        for spec in self.specs:
+            if (folder := watch_dir(spec)) is not None:
+                folders.setdefault(folder, []).append(spec)
+        if folders.keys() == self._watched.keys():
+            self._watched = folders  # same folders, maybe new globs
+            return
+        from watchdog.events import FileSystemEventHandler
+        from watchdog.observers import Observer
+
+        monitor = self
+
+        class Handler(FileSystemEventHandler):
+            def on_any_event(self, event) -> None:
+                if event.is_directory or event.event_type not in (
+                    "created",
+                    "modified",
+                    "moved",
+                    "closed",
+                ):
+                    return
+                path = os.fsdecode(event.dest_path or event.src_path)
+                monitor._file_event(os.path.abspath(path))
+
+        if self._observer is None:
+            self._observer = Observer()
+            self._observer.start()
+        self._observer.unschedule_all()
+        for folder in folders:
+            self._observer.schedule(Handler(), folder, recursive=True)
+        self._watched = folders
+
+    def _file_event(self, path: str) -> None:
+        """Watcher thread: a file changed under a watched folder."""
+        hit = {
+            spec.name
+            for folder, specs in list(self._watched.items())
+            if path.startswith(folder)
+            for spec in specs
+            if matches(spec, path)
+        }
+        if hit:
+            with self._lock:
+                self.dirty |= hit
+            self.wake.set()
+
+    def close(self) -> None:
+        if self._observer is not None:
+            self._observer.stop()
+            self._observer.join()
+            self._observer = None
 
     def poll_once(self, now: float | None = None) -> list[Event]:
         now = time.monotonic() if now is None else now
@@ -121,9 +215,12 @@ class Monitor:
             self.last_error.pop("<config>", None)
         except Exception as e:  # noqa: BLE001 - config being edited: keep the old list
             events += self._error("<config>", "", e)
+        self._watch()
         for spec in self.specs:
             if self.due(spec, now):
                 self.last_poll[spec.name] = now
+                with self._lock:  # an event during the poll makes it due again
+                    self.dirty.discard(spec.name)
                 events += self._poll(spec)
         return events + self._promote()
 
@@ -143,9 +240,18 @@ class Monitor:
         return events
 
     def run_forever(self):
-        while True:
-            yield self.poll_once()
-            time.sleep(min(self.interval_s, self.api_interval_s))
+        try:
+            while True:
+                yield self.poll_once()
+                if self.wake.wait(min(self.interval_s, self.api_interval_s)):
+                    # A file landed: wait until its events stop (the copy is done),
+                    # but not forever if a file is written continuously.
+                    until = time.monotonic() + 10 * SETTLE_S
+                    while self.wake.wait(SETTLE_S) and time.monotonic() < until:
+                        self.wake.clear()
+                    self.wake.clear()
+        finally:
+            self.close()
 
     def _error(self, source: str, dataset: str, e: Exception) -> list[Event]:
         msg = str(e).splitlines()[0] if str(e) else type(e).__name__

@@ -190,3 +190,20 @@ def test_compacting_an_input_does_not_make_gold_stale(lake, catalog, capsys):
     capsys.readouterr()
     assert run("gold") == 0
     assert "stale: readings 2->5" in capsys.readouterr().out
+
+
+def test_stale_refresh_follows_dependencies(lake, catalog, capsys):
+    """a_top reads z_base (gold over gold): one `gold --stale` refreshes z_base first,
+    then a_top, although a_top sorts first, so both end up fresh."""
+    run, query, raw, _ = lake
+    assert run("gold", "z_base", SQL) == 0
+    assert run("gold", "a_top", "SELECT sum(kwh) AS total FROM z_base") == 0
+    (raw / "b.csv").write_text("room,kwh\nbath,2.0\n")
+    assert run("ingest") == 0
+    capsys.readouterr()
+    assert run("gold", "--stale") == 0
+    out = capsys.readouterr().out
+    assert out.index("gold z_base") < out.index("gold a_top")
+    assert query("SELECT total FROM a_top") == [(7.0,)]
+    assert run("gold", "--stale") == 0
+    assert "up to date" in capsys.readouterr().out
