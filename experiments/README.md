@@ -36,6 +36,7 @@ uv run python experiments/e1_unified_sql.py --sizes 10000,100000,1000000,5000000
 uv run python experiments/e2_schema_evolution.py         # one batch per change kind, ~1 s
 uv run python experiments/e3_small_files.py              # ~10k files: sweep + policy
 uv run python experiments/e4_consistency.py              # 120 s with leases, 120 s without
+uv run python experiments/e5_adaptive.py --repeats 5      # 4 strategies x 5 runs, median
 ```
 
 With `STORE=s3` the lakes live in RustFS instead of `data/exp/`, one bucket per run

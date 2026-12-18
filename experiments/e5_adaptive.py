@@ -2,6 +2,7 @@
 
     uv run python experiments/e5_adaptive.py
     uv run python experiments/e5_adaptive.py --rows 2000000 --queries 30 --cold 8
+    uv run python experiments/e5_adaptive.py --repeats 5
 
 A smart-home workload: one hot dataset the assistant reads all the time (home state)
 and a tail of cold datasets read once (a log nobody looks at, a new source). Every
@@ -18,7 +19,10 @@ that step (ingest, bronze copy, promotion), so the cumulative cost shows which s
 wins and when: eager pays for the cold tail it never reads again, native pays on every
 hot query, the adaptive ones should follow native at first and eager afterwards.
 
-Writes experiments/results/e5_adaptive.csv.
+Each repetition runs the four strategies on a fresh lake, in a rotated order so no
+strategy always runs first (cold caches). The figure uses the median per query.
+
+Writes experiments/results/e5_adaptive.csv (one row per repeat, strategy and query).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import time
+from statistics import median
 
 import common
 import duckdb
@@ -116,17 +121,38 @@ def main() -> None:
     ap.add_argument("--files", type=int, default=10)
     ap.add_argument("--queries", type=int, default=20, help="reads of the hot dataset")
     ap.add_argument("--cold", type=int, default=3, help="datasets read only once")
+    ap.add_argument("--repeats", type=int, default=5, help="runs per strategy (median)")
     args = ap.parse_args()
 
     cat = common.catalog("homelake_exp_e5")
     globs = write_sources(args.rows, args.files, args.cold)
     seq = workload(args.queries, args.cold)
+    params = {
+        "rows": args.rows,
+        "files": args.files,
+        "queries": args.queries,
+        "cold": args.cold,
+        "repeats": args.repeats,
+    }
+    names = list(STRATEGIES)
     out = []
-    for strategy in STRATEGIES:
-        rows = run(cat, strategy, globs, seq)
-        out += rows
-        print(f"{strategy:7} total {rows[-1]['cumulative_s']:7.2f} s", flush=True)
-    print(common.table([r for r in out if r["query"] == len(seq)]))
+    for rep in range(1, args.repeats + 1):
+        k = (rep - 1) % len(names)
+        for strategy in names[k:] + names[:k]:
+            rows = run(cat, strategy, globs, seq)
+            out += [{"repeat": rep, **r, **params} for r in rows]
+            print(f"#{rep} {strategy:7} total {rows[-1]['cumulative_s']:7.2f} s", flush=True)
+    last = [r for r in out if r["query"] == len(seq)]
+    summary = [
+        {
+            "strategy": s,
+            "median_s": round(median(r["cumulative_s"] for r in last if r["strategy"] == s), 2),
+            "min_s": min(r["cumulative_s"] for r in last if r["strategy"] == s),
+            "max_s": max(r["cumulative_s"] for r in last if r["strategy"] == s),
+        }
+        for s in names
+    ]
+    print(common.table(summary))
     print("wrote", common.write_csv("e5_adaptive.csv", out))
 
 

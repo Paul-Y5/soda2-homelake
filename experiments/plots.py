@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from statistics import median
 
 import matplotlib.pyplot as plt
 
@@ -301,23 +302,31 @@ def e5_adaptive() -> None:
         "auto": (RED, "auto: in place, ingest when hot"),
         "lazy": (TEXT, "lazy: bronze, rebuild when hot"),
     }
+    reps = sorted({r.get("repeat", "1") for r in rows})
     fig, ax = plt.subplots(figsize=(6.5, 3))
     for name, (color, label) in style.items():
         rs = [r for r in rows if r["strategy"] == name]
-        x = [0] + [int(r["query"]) for r in rs]
-        y = [float(rs[0]["setup_s"])] + [float(r["cumulative_s"]) for r in rs]
-        ax.plot(x, y, color=color, lw=2, label=label)
-        for r in rs:
-            if r["promoted"]:
-                ax.plot(int(r["query"]), float(r["cumulative_s"]), "o", color=color, ms=5)
+        queries = sorted({int(r["query"]) for r in rs})
+        # per query: the cumulative time of each repeat (query 0: setup only)
+        at = {0: [float(r["setup_s"]) for r in rs if int(r["query"]) == 1]}
+        for q in queries:
+            at[q] = [float(r["cumulative_s"]) for r in rs if int(r["query"]) == q]
+        x = sorted(at)
+        ax.plot(x, [median(at[q]) for q in x], color=color, lw=2, label=label)
+        if len(reps) > 1:
+            lo, hi = [min(at[q]) for q in x], [max(at[q]) for q in x]
+            ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0)
+        for q in sorted({int(r["query"]) for r in rs if r["promoted"]}):
+            ax.plot(q, median(at[q]), "o", color=color, ms=5)
+    first = reps[0]
     for r in rows:
-        if r["strategy"] == "native" and r["dataset"] != "hot":
+        if r["strategy"] == "native" and r["dataset"] != "hot" and r.get("repeat", "1") == first:
             ax.axvline(int(r["query"]), color=MUTED, lw=0.6, ls=":")
     ax.set_xlabel("query (dotted: a cold dataset, read once; dot: promotion)")
     ax.set_ylabel("cumulative time (s)")
     ax.set_xlim(left=0)
     ax.set_ylim(bottom=0)
-    ax.set_title("E5: when to convert native data to Parquet")
+    ax.set_title(f"E5: when to convert native data to Parquet (median of {len(reps)} runs)")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.25), ncol=2)
     save(fig, "e5_adaptive")
 

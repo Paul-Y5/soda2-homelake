@@ -8,7 +8,7 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and keeping data native until it is read four times, then converting it, costs less than never or always converting.
+Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
 
 ## 1. Introduction
 
@@ -109,7 +109,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 ## 7. Experimental Evaluation
 
-**Setup.** DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on one laptop (Intel Core i7-1355U, 12 threads, 15 GB RAM, Python 3.12). E1 and E2 use local storage; E3 and E4 also run on RustFS 1.0.7 (S3, same machine). Each experiment generates deterministic synthetic smart-home data (for control; the demo also runs on real household readings [12]), uses its own catalog and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
+**Setup.** DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on one laptop (Intel Core i7-1355U, 12 threads, 15 GB RAM, Python 3.12). E1, E2 and E5 use local storage; E3 and E4 also run on RustFS 1.0.7 (S3, same machine). Each experiment generates deterministic synthetic smart-home data (for control; the demo also runs on real household readings [12]), uses its own catalog and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
 
 ### 7.1 E1: Unified SQL
 
@@ -179,11 +179,11 @@ A longer run (120 s instead of 30 s) exposed a race: a session read the file lis
 
 ### 7.5 E5: When to Convert
 
-One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4). Figure 7 shows the cumulative time (conversion plus queries). `auto` follows native until the fourth read, pays one ingestion (2.1 s) and then queries at Parquet speed (about 100 ms instead of 300 ms); it ends cheapest (6.4 s, against 7.2 s native and 8.2 s eager), because eager also converts the cold datasets that are read only once. `lazy` copies everything to bronze first (2.6 s) and converts the hot dataset later, so it ends as costly as eager (8.3 s): it pays for snapshots and schema checks before promotion, which `auto` lacks. The ranking depends on how many cold datasets there are and on N; run-to-run variation is about 1 s.
+One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4); medians of five runs. Figure 7 shows the cumulative time (conversion plus queries). Native pays about 340 ms on every hot query and ends at 7.8 s. `auto` follows native until the fourth read, converts the hot dataset (0.95 s) and then queries Parquet at about 40 ms, ending at 3.9 s: below eager until the last cold read (query 17) and within 5 % of it at the end (3.7 s), without converting the cold datasets. `lazy` pays the bronze copy up front (1.2 s) and its promotion (0.85 s), ending at 5.3 s, in exchange for snapshots and schema checks before promotion. Here conversion is cheap relative to native reads, so converting everything up front still wins narrowly; adaptive conversion halves the cost of staying native and would gain over eager with more or larger cold datasets.
 
 ![E5 adaptive](../experiments/results/figures/e5_adaptive.png)
 
-*Figure 7. E5: cumulative time per strategy; dots mark promotions, dotted lines the cold reads.*
+*Figure 7. E5: median cumulative time per strategy over five runs (band: min to max); dots mark promotions, dotted lines the cold reads.*
 
 ### 7.6 Discussion and Threats to Validity
 
@@ -235,6 +235,7 @@ HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL cat
 | `homelake compact [DATASET] [--loop]` | merge small files |
 | `homelake gc [--dry-run]` | delete files no snapshot or reader needs |
 | `homelake rebuild DATASET` | regenerate silver from bronze (gold: re-run its SQL) |
+| `homelake promote [DATASET]` | convert hot `auto`/`lazy` datasets to Parquet (or one now) |
 | `homelake gold [NAME [SQL]]`, `gold --stale` | build, list or refresh gold datasets |
 | `homelake studio` | launch the web UI |
 | `homelake reset --yes` | empty the catalog and delete the lake |
