@@ -530,10 +530,13 @@ class Catalog:
 
     # ---- workload stats ---------------------------------------------------------
 
-    def record_read(self, dataset: str, partitions: list[str], half_life_s: float = 3600) -> None:
+    def record_read(
+        self, dataset: str, partitions: list[str], half_life_s: float = 3600, weight: int = 1
+    ) -> None:
         """Feed partition_stats so compaction knows what is hot. Older reads are
         decayed first (same half-life as partition_reads), so the count tracks the
-        recent workload, not the all-time one."""
+        recent workload, not the all-time one. weight: reads this one stands for
+        (a sampled query, settings.read_sample)."""
         with self._tx() as cur:
             cur.execute("SELECT dataset_id FROM hl.datasets WHERE name = %s", (dataset,))
             row = cur.fetchone()
@@ -541,12 +544,13 @@ class Catalog:
                 raise KeyError(dataset)
             cur.executemany(
                 "INSERT INTO hl.partition_stats (dataset_id, partition, reads, last_read) "
-                "VALUES (%s, %s, 1, now()) "
+                "VALUES (%s, %s, %s, now()) "
                 "ON CONFLICT (dataset_id, partition) DO UPDATE SET "
                 "reads = round(hl.partition_stats.reads * power(0.5, "
-                "  extract(epoch FROM now() - hl.partition_stats.last_read) / %s)) + 1, "
+                "  extract(epoch FROM now() - hl.partition_stats.last_read) / %s)) "
+                "+ EXCLUDED.reads, "
                 "last_read = now()",
-                [(row[0], p, half_life_s) for p in partitions],
+                [(row[0], p, weight, half_life_s) for p in partitions],
             )
 
     def partition_reads(self, dataset: str, half_life_s: float) -> dict[str, float]:

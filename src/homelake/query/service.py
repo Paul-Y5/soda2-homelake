@@ -10,6 +10,7 @@ So a single query can join Parquet + CSV + PostgreSQL + catalog metadata.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -151,6 +152,22 @@ class QueryService:
         self.store = store
         self.federated = federated or []
         self.skipped: dict[str, str] = {}  # dataset/source -> why the session left it out
+        # Read sampling (settings.read_sample): queries since the last measured one.
+        self._unmeasured = 0
+        self._measured_once = False
+        self._sample_lock = threading.Lock()
+
+    def _sample(self) -> int:
+        """0: do not measure this query; else measure it, standing for that many reads
+        (itself plus the unmeasured queries before it). The first query is measured,
+        so a one-query process (the CLI) still counts its read."""
+        with self._sample_lock:
+            weight = self._unmeasured + 1
+            if self._measured_once and weight < settings.read_sample:
+                self._unmeasured = weight
+                return 0
+            self._unmeasured, self._measured_once = 0, True
+            return weight
 
     @contextmanager
     def session(
@@ -234,12 +251,15 @@ class QueryService:
             self._federate_all(con, wanted, promoted, count)
             if wanted("hl"):
                 self._attach_catalog(con)
-            if scanned:
+            weight = self._sample() if scanned else 0
+            if weight:
                 con.execute("CALL enable_logging('FileSystem')")
             yield con
-            if scanned:  # the query ran: record what it read
+            if weight:  # the query ran: record what it read
                 for ds, parts in scanned_partitions(con, scanned).items():
-                    self.catalog.record_read(ds, sorted(parts), settings.reads_half_life_seconds)
+                    self.catalog.record_read(
+                        ds, sorted(parts), settings.reads_half_life_seconds, weight
+                    )
         finally:
             for lease in leases:
                 self.catalog.release_lease(lease)
