@@ -18,12 +18,14 @@ kind = "json"
 uri = "data/raw/events/**/*.json"
 mode = "ingest"
 dataset = "events"
+options = { partition_by = ["room"] }  # one folder per room: Catalog shows it, compaction works per room
 
 [sources.events_csv]
 kind = "csv"
 uri = "data/raw/events/**/*.csv"
 mode = "ingest"
 dataset = "events"
+options = { partition_by = ["room"] }  # one folder per room: Catalog shows it, compaction works per room
 
 # ---- Home context APIs (free, no key). Location: Aveiro. All times in UTC. ----
 # Outdoor weather around the home (Open-Meteo).
