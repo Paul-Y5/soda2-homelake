@@ -34,8 +34,8 @@ class LakeMismatch(Exception):
 
 
 ALL_TABLES = (
-    ("hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
-    "hl.read_leases, hl.quarantine, hl.partition_stats, hl.native_reads"),
+    "hl.lake, hl.sources, hl.datasets, hl.schema_versions, hl.snapshots, hl.data_files, "
+    "hl.read_leases, hl.quarantine, hl.partition_stats, hl.native_reads"
 )
 
 

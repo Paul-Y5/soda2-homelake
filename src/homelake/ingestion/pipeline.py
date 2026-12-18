@@ -145,7 +145,8 @@ def _ingest_copy(
         store.delete([f.path for f in files])  # never committed: nobody can see them
         raise
     
-    rows = rel.count("*").fetchall()[0][0] if lazy else sum(f.row_count for f in files)
+    # lazy: 0, counting would parse the whole file, the very cost lazy defers
+    rows = 0 if lazy else sum(f.row_count for f in files)
     return IngestResult(item.key, decision, snapshot_id, rows)
 
 

@@ -1,6 +1,6 @@
 # Experiments
 
-One script per requirement (E1–E4). Each writes a CSV to `experiments/results/`; `plots.py` turns them into the report's figures (`experiments/results/figures/*.png`).
+One script per requirement (E1–E4), plus E5 on when to convert native data. Each writes a CSV to `experiments/results/`; `plots.py` turns them into the report's figures (`experiments/results/figures/*.png`).
 
 | ID | Script | Requirement | Measures | Compare against |
 |---|---|---|---|---|
@@ -8,7 +8,8 @@ One script per requirement (E1–E4). Each writes a CSV to `experiments/results/
 | E2 | `e2_schema_evolution.py` | Schema evolution | Inject each change class; queries still pass; breaking change quarantined | — |
 | E3 | `e3_small_files.py` | Compaction | 10k small files: file count, query latency before/after; target-size sweep | baseline vs workload-aware policy |
 | E4 | `e4_consistency.py` | Consistency | Query loop during compaction: errors, result equality | — |
-| E5 | *future work* | Compaction | E3 workload on DuckLake (`ducklake_merge_adjacent_files`) | our compactor |
+| E5 | `e5_adaptive.py` | Native first | Hot dataset + cold tail: cumulative time (conversion + queries) per strategy | native vs eager vs auto vs lazy |
+| E6 | *future work* | Compaction | E3 workload on DuckLake (`ducklake_merge_adjacent_files`) | our compactor |
 
 Each script generates its own synthetic smart-home data (deterministic, from `range()`), so no dataset is committed.
 

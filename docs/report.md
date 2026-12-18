@@ -8,7 +8,7 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data that matters to one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses promise SQL over open formats, but ingestion keeps creating small files that slow queries down, and maintaining the lake must not break the queries that read it. We present HomeLake, a small lakehouse built on Python, DuckDB and Parquet, with a PostgreSQL catalog that acts as a transaction log. It reads ten source kinds (eight file and document formats, PostgreSQL and REST APIs, files locally or on S3) either in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. In our experiments, one query joins nine formats and returns identical rows federated or ingested; all ten schema batches (nine changes) get the expected decision and queries written for the first schema keep working; compaction to a 128 MB target reduces 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases.
+Data that matters to one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses promise SQL over open formats, but ingestion keeps creating small files that slow queries down, and maintaining the lake must not break the queries that read it. We present HomeLake, a small lakehouse built on Python, DuckDB and Parquet, with a PostgreSQL catalog that acts as a transaction log. It reads ten source kinds (eight file and document formats, PostgreSQL and REST APIs, files locally or on S3) either in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. In our experiments, one query joins nine formats and returns identical rows federated or ingested; all ten schema batches (nine changes) get the expected decision and queries written for the first schema keep working; compaction to a 128 MB target reduces 10,000 files to 4 and scan latency by 25× locally and 66× on S3; 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and keeping data native until it has been read four times, then converting it, costs less than reading it in place forever or converting everything up front.
 
 ## 1. Introduction
 
@@ -22,13 +22,13 @@ Option B of the assignment raises three problems on top of plain SQL access:
 
 Following the brief, our focus is data management, integration, organisation and optimisation across the pipeline, not raw query speed: DuckDB [8] executes the SQL, and our work is everything around it.
 
-**Contributions.** (i) A uniform connector layer and two access modes per source, federated and ingested, with a measured trade-off between them. (ii) A schema inspector that sorts every change into one of nine cases and a policy that accepts, evolves or quarantines. (iii) A compaction middleware that scores partitions by small files and recent reads, bin-packs them to a target size under an I/O budget, and commits through optimistic concurrency. (iv) Snapshot isolation with read leases and a garbage collector that never removes a file a running query can reach. (v) Four experiments, one per requirement.
+**Contributions.** (i) A uniform connector layer and four access modes per source: federated, ingested, and two adaptive ones that stay native until reads pay for conversion. (ii) A schema inspector that sorts every change into one of nine cases and a policy that accepts, evolves or quarantines. (iii) A compaction middleware that scores partitions by small files and recent reads, bin-packs them to a target size under an I/O budget, and commits through optimistic concurrency. (iv) Snapshot isolation with read leases and a garbage collector that never removes a file a running query can reach. (v) Five experiments, one per requirement and one on when to convert.
 
 ## 2. Background and Related Work
 
 **Table formats.** Delta Lake [2], Apache Iceberg and Apache Hudi turn a directory of immutable Parquet files into a table with snapshots: a log or manifest lists the files of each version, a commit atomically publishes a new version, and readers see one consistent version. DuckLake moves this metadata into a SQL database. HomeLake follows the same idea at a smaller scale: the catalog is a set of PostgreSQL tables, and a commit is one SQL transaction with a compare-and-swap on the current snapshot.
 
-**Federation.** Polystore and federation systems such as Apache Calcite [4] and PolyWeb query sources in place to avoid costly conversion. Lakehouses instead copy data into one format. HomeLake supports both per source and measures when copying pays off.
+**Federation.** Polystore and federation systems such as Apache Calcite [4] and PolyWeb query sources in place to avoid costly conversion. Lakehouses instead copy data into one format. Delta Lake converts on write; Dremio reads data in its native format and speeds up frequent queries with *reflections*, optimised copies that the engine substitutes for the original transparently. HomeLake supports both per source and adds adaptive modes that convert once copying pays off.
 
 **Schema evolution.** Work on schema evolution in NoSQL stores and data lakes distinguishes change kinds (add, delete, rename, type change) and lazy versus eager migration [7]. Table formats mostly allow adding columns and a fixed set of type promotions. We classify every change and attach an explicit decision to each class.
 
@@ -80,6 +80,8 @@ Following the brief, our focus is data management, integration, organisation and
 *Table 2. Source kinds and how they are read.*
 
 **Two modes.** In `ingest` mode, items are copied into the lake and versioned; queries read Parquet and can travel back in time (`--as-of DATASET=SNAPSHOT`). In `federate` mode the source is read in place on every query, so results are always fresh but each query pays the source's cost.
+
+**Adaptive modes.** Two modes start native and convert once the data is hot. An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Each query that reads native data counts one read, decayed like partition reads. Once the reads reach a threshold N, `homelake promote` (or the monitor) converts the dataset: `auto` is ingested, `lazy` rebuilds silver from bronze. The Parquet view keeps the dataset's name, so the same SQL now reads Parquet. The threshold follows ski rental: keep paying the extra cost of a native read until it equals one conversion; that is E1's break-even, 3 to 6 queries, so N defaults to 4 and can be set per source kind. Bronze, silver and gold thus play the role of the native data, raw reflections and aggregation reflections, but substitution is by name, not by matching query plans.
 
 **Query service.** For each query, HomeLake parses the SQL to find which tables it references and prepares only those: an API is not called by a query that does not read it. Each ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible to it. A read lease protects that file list until the session ends, and the read is recorded for the compactor. Federated sources become views over their readers; sources that share a dataset are combined with `UNION ALL BY NAME`. A source that fails is skipped and reported, without breaking queries that do not use it.
 
@@ -184,7 +186,15 @@ Running E4 for 120 s instead of 30 s exposed a race: a session read the snapshot
 
 *Figure 6. E4: query latency and errors over time, with and without leases (local storage).*
 
-### 7.5 Discussion and Threats to Validity
+### 7.5 E5: When to Convert
+
+One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4). Figure 7 shows the cumulative time (conversion plus queries). `auto` follows native until the fourth read, pays one ingestion (2.1 s) and then queries at Parquet speed (about 100 ms instead of 300 ms); it ends cheapest (6.4 s, against 7.2 s native and 8.2 s eager), because eager also converts the cold datasets that are read only once. `lazy` copies everything to bronze first (2.6 s) and converts the hot dataset later, so it ends as costly as eager (8.3 s): it pays for snapshots and schema checks before promotion, which `auto` lacks. The ranking depends on how many cold datasets there are and on N; run-to-run variation is about 1 s.
+
+![E5 adaptive](../experiments/results/figures/e5_adaptive.png)
+
+*Figure 7. E5: cumulative time per strategy; dots mark promotions, dotted lines the cold reads.*
+
+### 7.6 Discussion and Threats to Validity
 
 Data is synthetic and each run is on one machine, so absolute numbers do not transfer to a cluster. Every query writes to the catalog (lease, release, read count), so the latency of small queries includes a fixed catalog cost. S3 runs used RustFS on the same machine: they pay one HTTP request per file but no network latency, which would make small files on S3 costlier still. E4 uses an aggressive retention of 0 s to expose races that a real retention window would make rarer, not impossible.
 
@@ -192,7 +202,8 @@ Data is synthetic and each run is on one machine, so absolute numbers do not tra
 
 - Schema: renames are detected as drop plus add; the policy is the same for every dataset; BIGINT to DOUBLE may lose precision above 2^53; a change is not checked against saved queries to warn which ones it would break.
 - Compaction: the target size is fixed rather than adapted per dataset; reads are counted per dataset rather than per partition actually scanned.
-- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested once it has been read 3 to 6 times.
+- Sources: the monitor polls instead of reacting to events; PostgreSQL tables have no change fingerprint and no incremental ingestion; S3 sources share the lake's credentials; PDF tables are not extracted.
+- Adaptive modes: a promoted dataset never goes back to native when it cools down; reads are counted per dataset, and N is one number per source kind rather than estimated from each source's measured cost; after promotion an `auto` dataset is only as fresh as the last ingestion; before promotion an `auto` dataset has no snapshots or schema checks (`lazy` has both); `auto` and `lazy` sources should not feed the same dataset; gold tables are never created automatically, unlike Dremio's aggregation reflections.
 - Gold: each refresh recomputes the whole result as one unpartitioned file, and refresh order between dependent gold tables is not managed.
 - Platform: the Studio (a Streamlit UI) runs on localhost only, with no authentication or multi-user access, and its Compaction tab does not run GC; time travel is a query option, not SQL syntax (`AS OF`); no measured comparison with DuckLake.
 

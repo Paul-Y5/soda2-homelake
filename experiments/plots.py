@@ -292,6 +292,36 @@ def e4_timeline() -> None:
     save(fig, "e4_timeline")
 
 
+def e5_adaptive() -> None:
+    """Cumulative cost (conversion + queries) per strategy along the workload."""
+    rows = read("e5_adaptive.csv")
+    style = {
+        "native": (ORANGE, "native: always read in place"),
+        "eager": (BLUE, "eager: convert at ingestion"),
+        "auto": (RED, "auto: in place, ingest when hot"),
+        "lazy": (TEXT, "lazy: bronze, rebuild when hot"),
+    }
+    fig, ax = plt.subplots(figsize=(6.5, 3))
+    for name, (color, label) in style.items():
+        rs = [r for r in rows if r["strategy"] == name]
+        x = [0] + [int(r["query"]) for r in rs]
+        y = [float(rs[0]["setup_s"])] + [float(r["cumulative_s"]) for r in rs]
+        ax.plot(x, y, color=color, lw=2, label=label)
+        for r in rs:
+            if r["promoted"]:
+                ax.plot(int(r["query"]), float(r["cumulative_s"]), "o", color=color, ms=5)
+    for r in rows:
+        if r["strategy"] == "native" and r["dataset"] != "hot":
+            ax.axvline(int(r["query"]), color=MUTED, lw=0.6, ls=":")
+    ax.set_xlabel("query (dotted: a cold dataset, read once; dot: promotion)")
+    ax.set_ylabel("cumulative time (s)")
+    ax.set_xlim(left=0)
+    ax.set_ylim(bottom=0)
+    ax.set_title("E5: when to convert native data to Parquet")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.25), ncol=2)
+    save(fig, "e5_adaptive")
+
+
 def main() -> None:
     for name, fn in [
         ("e1_scale.csv", e1_scale),
@@ -300,6 +330,7 @@ def main() -> None:
         ("e3_sweep_s3.csv", e3_local_vs_s3),
         ("e3_policy.csv", e3_policy),
         ("e4_timeline.csv", e4_timeline),
+        ("e5_adaptive.csv", e5_adaptive),
     ]:
         if (RESULTS / name).exists():
             fn()
