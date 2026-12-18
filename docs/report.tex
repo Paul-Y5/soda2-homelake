@@ -1,0 +1,360 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+
+\graphicspath{{./}{../experiments/results/figures/}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\x}{$\times$}
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\parskip}{3pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small HomeLake: an Adaptive SQL Lakehouse}
+\fancyhead[R]{\small Data Driven Systems 2026}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{\textbf{HomeLake: an Adaptive SQL Lakehouse\\for Heterogeneous Data}}
+\author{Paulo Cunha (118741) \and Bernardo Martins (120151)\\[4pt]
+\small Data Driven Systems, Universidade de Aveiro, 2026. Homework 2, Option B\\
+\small \url{https://github.com/Paul-Y5/soda2-homelake}}
+\date{}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet with a PostgreSQL catalog as transaction log. It reads ten source kinds, in place or ingested into Parquet. Our mechanisms are a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical results federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 22--28\x{} locally and 53--75\x{} on S3; 3,115 queries run during 449 compactions with zero errors, against 14.0\,\% without leases; and converting data once it is read four times costs half as much as never converting.
+\end{abstract}
+
+\section{Introduction}
+
+The lakehouse architecture~\cite{armbrust2021,deltalake} keeps data in open columnar files on cheap storage and adds a metadata layer that provides tables, transactions and SQL. Our motivating scenario is a smart-home assistant that needs sensor readings, device files, price APIs and manuals together. Option~B adds three problems to plain SQL access:
+
+\begin{enumerate}
+  \item \textbf{Heterogeneity}: many formats and source systems must be queryable together.
+  \item \textbf{Schema drift}: ingestion and queries must adapt to schema changes while keeping data consistent and compatible.
+  \item \textbf{Small files}: ingestion produces many small files, which degrade scans; an automated middleware must compact them without disrupting running queries.
+\end{enumerate}
+
+We focus on data management around the query engine, not raw query speed: DuckDB~\cite{duckdb} executes the SQL.
+
+\paragraph{Contributions.} (i) Connectors and four access modes per source: federated, ingested, and two adaptive ones that convert once reads pay for it. (ii) A schema inspector with nine change classes and a policy that accepts, evolves or quarantines. (iii) A compaction middleware that scores partitions by small files and recent reads, bin-packs under an I/O budget, and commits with optimistic concurrency. (iv) Snapshot isolation with read leases and a garbage collector that never removes a file a running query can reach. (v) Six experiments: one per requirement, one on when to convert, one against DuckLake.
+
+\section{Background and Related Work}
+
+\paragraph{Table formats and federation.} Delta Lake~\cite{deltalake}, Apache Iceberg~\cite{iceberg} and Apache Hudi~\cite{hudi} publish each table version as a list of immutable Parquet files; DuckLake~\cite{ducklake} keeps that list in a SQL database, as HomeLake does in PostgreSQL. Federated engines such as Apache Calcite~\cite{calcite} query sources in place; HomeLake supports both per source.
+
+\paragraph{Schema, small files and consistency.} Schema-evolution work distinguishes change kinds and lazy versus eager migration~\cite{klettke}; table formats mostly allow added columns and fixed promotions, while we attach a decision to every class. Small files are merged by bin packing~\cite{lyu} (Delta \code{OPTIMIZE}, Iceberg \code{rewrite\_data\_files}); OCF-HP~\cite{ocfhp} schedules compaction by predicted hot partitions, of which our scorer is a simple form. Snapshot isolation~\cite{berenson} protects readers, but old files are deleted after a time-based retention; we add read leases.
+
+\section{Architecture}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.82\linewidth]{architecture.png}
+  \caption{HomeLake components and data flow.}
+  \label{fig:arch}
+\end{figure}
+
+\paragraph{Overview.} Connectors discover source items; ingestion copies each to bronze, checks its schema and commits typed Parquet; the query service builds DuckDB views over a pinned snapshot; the compactor and garbage collector maintain storage in the background (Figure~\ref{fig:arch}). A CLI and a web UI (\code{homelake studio}) expose every step.
+
+\paragraph{Medallion layout.} Immutable UUID-named files live under \code{\{bronze|silver|gold\}/\allowbreak\{dataset\}/\allowbreak\{partition\}/}. Bronze keeps each ingested item in its original format; silver holds typed Parquet, derived from bronze and rebuildable (\code{homelake rebuild}); gold holds curated tables materialized from SQL (\code{homelake gold}), each refresh one snapshot recording its SQL and input snapshots.
+
+\paragraph{Provenance.} Each append snapshot records its source, options and bronze object, each compaction its inputs and outputs, and every silver row carries its append's id in a hidden column. \code{homelake why DATASET "id = 42"} traces a row, even after compaction, to its file, ingestion, bronze copy and source item (a gold row to its SQL and inputs).
+
+\paragraph{Catalog.} PostgreSQL tables (schema \code{hl}) store datasets, item fingerprints, schema versions with their changes, snapshots and their data files, quarantined items, read leases and decayed read counts. Sources are declared in \code{homelake.toml}. Queries can join catalog tables such as \code{hl.snapshots} with data.
+
+\paragraph{Storage.} Two backends implement one interface: a local folder and S3 (tested on RustFS). DuckDB reads \code{s3://} URLs through \code{httpfs}.
+
+\section{Unified SQL over Heterogeneous Sources}
+
+\paragraph{Connectors.} Each source has a kind, a URI and a mode. A connector implements \code{discover()}, returning items with a fingerprint (modification time and size, or ETag and size on S3), and \code{relation()}, returning a DuckDB relation for one item. \code{homelake monitor} ingests new items: local folders on file events (watchdog), S3 and APIs by polling.
+
+\begin{table}[H]
+  \centering\small
+  \caption{Source kinds and how they are read.}
+  \label{tab:sources}
+  \begin{tabularx}{\linewidth}{@{}lX@{}}
+    \toprule
+    Source & Reader \\
+    \midrule
+    CSV, JSON, Parquet, Avro, Excel & DuckDB readers (Avro and Excel through extensions installed on first use) \\
+    PostgreSQL & DuckDB \code{postgres} scanner (ATTACH, read-only) \\
+    XML, ORC & Python adapters (\code{xml.etree}, \code{pyarrow.orc}) to Arrow \\
+    PDF & one row per page \code{(file, page, text)}, or per table row (\code{tables = true}, or \code{"text"} for tables without ruling lines; pdfplumber) \\
+    REST / JSON API & \code{httpx} to Arrow \\
+    Any file kind on S3 & \code{s3://bucket/pattern} URIs \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Two modes.} In \code{ingest} mode, items are copied into the lake and versioned; queries read Parquet and can use time travel (\code{FROM ds AS OF 42} or \code{--as-of ds=42}). In \code{federate} mode the source is read in place on every query: always fresh, but each query pays the source's cost.
+
+\paragraph{Updates.} Files are immutable, so a changed item (new fingerprint; for PostgreSQL, row count and newest \code{xmin}) is re-ingested as one \code{replace} snapshot: its new files, minus the rows its earlier ingestions wrote, found by their hidden ingest id (compacted files mixing other rows are rewritten without them). An item deleted at the source commits a \code{delete} snapshot that drops its rows the same way. Older snapshots keep the old rows for time travel (Figure~\ref{fig:ingest}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{flow_ingest.png}
+  \caption{Ingesting one source item.}
+  \label{fig:ingest}
+\end{figure}
+
+\paragraph{Adaptive modes.} An \code{auto} source is federated; a \code{lazy} source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Native reads are counted with decay; at $N$, the monitor or \code{homelake promote} converts the dataset to Parquet under its name (Figure~\ref{fig:adaptive}). $N$ follows ski rental: convert once the extra cost of native reads equals one conversion, E1's break-even (3 to 6), so $N = 4$ by default.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{flow_adaptive.png}
+  \caption{Promotion of an \code{auto} or \code{lazy} dataset.}
+  \label{fig:adaptive}
+\end{figure}
+
+\paragraph{Query service.} HomeLake parses each query and prepares only the tables it references, so an API is not called needlessly. An ingested dataset becomes a view over the explicit file list of one snapshot, not a glob, so files committed or removed during the query are invisible. A read lease protects that list until the session ends; the read is recorded for the compactor. Federated sources become views over their readers; sources sharing a dataset are combined with \code{UNION ALL BY NAME}. A failing source is skipped and reported.
+
+\section{Schema Evolution}
+
+\paragraph{Detection.} The inspector compares each incoming item's schema with the dataset's current version by column name and type. Each difference falls into one class: same, narrower type (fits the existing column), added column, widened type (lossless promotion, e.g.\ INTEGER to BIGINT, DATE to TIMESTAMP), reorder, dropped column, rename (seen as drop plus add), incompatible type, and typed column to text. Changes are stored with the new schema version, or with the quarantined item if breaking.
+
+\paragraph{Policy.} The decision follows the class (Table~\ref{tab:policy}).
+
+\begin{table}[H]
+  \centering\small
+  \caption{Schema-change policy.}
+  \label{tab:policy}
+  \begin{tabularx}{\linewidth}{@{}llX@{}}
+    \toprule
+    Change & Decision & Effect \\
+    \midrule
+    same, narrower, reorder, drop & accept & append; a dropped column stays, NULL for new rows \\
+    add, widen, rename & evolve & new schema version, then append \\
+    incompatible, typed to text & quarantine & item parked in \code{hl.quarantine}, nothing committed \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Typed-to-text is breaking although every value fits a string, because queries on the typed column (\code{sum(value)}) would stop binding. BIGINT to DOUBLE is exact only up to $2^{53}$, so a batch that would round larger values is quarantined.
+
+\paragraph{Consistency and compatibility.} Old files are reconciled lazily at query time: the view reads all files with \code{union\_by\_name} and projects the latest schema, so new columns are NULL for old rows and old queries keep working. Compaction rewrites its inputs to the latest schema, an eager migration of the files it touches. Quarantine is atomic: a breaking item never produces a partial commit.
+
+\section{Small-File Compaction without Disrupting Queries}
+
+\paragraph{Problem.} Each ingestion commit creates at least one file per partition, so frequent small batches produce thousands of tiny files, each adding open and footer costs to a scan.
+
+\paragraph{Monitor and scorer.} A cycle lists files below a small-file threshold (16\,MB) per partition, skipping partitions with fewer than five. The baseline score is the small-file count; the workload-aware score is
+\[
+  \mathit{score} = \mathit{small\_files} \times \bigl(1 + \log(1 + \mathit{reads})\bigr),
+\]
+where $\mathit{reads}$ counts queries that referenced the dataset, decayed with a one-hour half-life. The logarithm keeps one hot partition from starving the rest.
+
+\paragraph{Bin packing and budget.} Each partition's small files are packed by first-fit decreasing into bins of the target size (128\,MB by default). All bins compete for one per-cycle budget of input bytes, highest score first.
+
+\paragraph{Snapshot isolation.} A compaction writes its outputs into \code{silver/}, outside any snapshot, and then commits one transaction: new snapshot $=$ base files $-$ inputs $+$ outputs, guarded by a compare-and-swap on the dataset's current snapshot. If an ingestion committed meanwhile, the compaction rebases onto it while all its inputs are still live; otherwise it deletes its outputs and retries next cycle.
+
+\paragraph{Leases and garbage collection.} A query reads its snapshot's file list and takes a lease on it in one transaction. The garbage collector deletes a removed file only after a retention period, and only if no live lease pins a snapshot containing it (Figure~\ref{fig:consistency}). It also removes orphans (files a crashed writer never committed), but only after one hour: E4 showed a younger ``orphan'' may be an uncommitted compaction output. Bronze is never collected.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{flow_consistency.png}
+  \caption{A query keeps snapshot 7 while compaction commits 8.}
+  \label{fig:consistency}
+\end{figure}
+
+\section{Experimental Evaluation}
+
+\paragraph{Setup.} DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on one laptop (Intel Core i7-1355U, 12 threads, 15\,GB RAM, Python 3.12). E1, E2, E5 and E6 use local storage; E3 and E4 also run on RustFS 1.0.7 (S3, same machine). Each experiment generates deterministic synthetic data (the demo also uses real household readings~\cite{uci}), uses its own catalog and lake, and reports medians. Scripts are in \code{experiments/}, raw results in \code{experiments/results/}.
+
+\subsection{E1: Unified SQL}
+
+\paragraph{Nine formats, one query.} A smart home with one source per format (readings JSON, devices CSV, tariffs Parquet, owners PostgreSQL, rooms Excel, alerts XML, maintenance Avro, firmware ORC, manuals PDF) was queried by one SQL statement joining all nine. Both modes returned the same 40 rows: 160\,ms federated, 93\,ms ingested (median of 30), after 0.37\,s of ingestion.
+
+\paragraph{Scale.} A four-source join was run as readings grew from 10 thousand to 5 million rows (Table~\ref{tab:e1}, Figure~\ref{fig:e1}), with identical results in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly. Ingestion breaks even after 3 to 6 queries. APIs were left out of the benchmark because network latency is not reproducible.
+
+\begin{table}[H]
+  \centering\small
+  \caption{E1: federated vs ingested four-source join (median of 30).}
+  \label{tab:e1}
+  \begin{tabular}{@{}rrrrrr@{}}
+    \toprule
+    Readings & Federated & Ingested & Speed-up & Ingest (once) & Break-even \\
+    \midrule
+    10\,k  & 100\,ms & 56\,ms  & 1.8\x & 0.25\,s & 6 queries \\
+    100\,k & 173\,ms & 60\,ms  & 2.9\x & 0.43\,s & 4 \\
+    1\,M   & 432\,ms & 98\,ms  & 4.4\x & 0.99\,s & 3 \\
+    5\,M   & 827\,ms & 218\,ms & 3.8\x & 2.14\,s & 4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\linewidth]{e1_scale.png}
+  \caption{E1: latency of the four-source join as data grows.}
+  \label{fig:e1}
+\end{figure}
+
+\subsection{E2: Schema Evolution}
+
+One dataset received ten Parquet batches of 10,000 rows: the first created the schema and each of the others injected one change. All ten decisions matched Table~\ref{tab:policy}: the schema reached version 4, the two breaking batches were quarantined and 80,000 rows stayed visible. After every batch, three queries written for version 1 (count, sum by device, latest reading) still returned correct results, and time travel to the first snapshot returned the original data.
+
+\subsection{E3: Small Files}
+
+\paragraph{Target-size sweep.} A lake of 10,000 files (4.1\,KB each, 39.8\,MB, four partitions) was compacted with target sizes from 1\,MB to 128\,MB (Figure~\ref{fig:e3sweep}). From 16\,MB up, it became 4 files (one per partition) and 23.7\,MB. Locally, compaction took about 2\,s and a full scan dropped from 963\,ms to 35--43\,ms end to end (DuckDB execution: 595 to 3--7\,ms). The remaining ${\sim}35$\,ms are fixed costs (catalog, lease, views), so beyond a few files per partition the target size hardly matters.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\linewidth]{e3_sweep.png}
+  \caption{E3: file count and full-scan latency (end to end and DuckDB execution only) per target size.}
+  \label{fig:e3sweep}
+\end{figure}
+
+\paragraph{On S3.} On RustFS every file costs separate HTTP requests (Figure~\ref{fig:e3s3}): the scan took 4,969\,ms, five times the local time, and compaction (7--9\,s) brought it to 66--93\,ms, 53--75\x{} faster.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.55\linewidth]{e3_local_vs_s3.png}
+  \caption{E3: full scan before and after compaction (128\,MB target), local folder vs S3.}
+  \label{fig:e3s3}
+\end{figure}
+
+\paragraph{Policy under a budget.} Two datasets, \code{hot} (5,000 small files, queried) and \code{cold} (5,500, never queried), shared a 21\,MB budget, about half the bytes (Figure~\ref{fig:e3policy}). The baseline picked \code{cold}, which has more small files, leaving the queried data untouched (hot scan 514\,ms). The workload-aware score compacted \code{hot} to 4 files and its scan dropped from 517\,ms to 33\,ms (16\x; on S3, from 2,341 to 79\,ms).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.55\linewidth]{e3_policy.png}
+  \caption{E3: baseline vs workload-aware policy under the same budget.}
+  \label{fig:e3policy}
+\end{figure}
+
+\subsection{E4: Consistency during Compaction}
+
+Four readers, one appender, the compactor and the garbage collector (retention 0) ran together for 120\,s from 2,000 small files (Table~\ref{tab:e4}, Figure~\ref{fig:e4}). A result is valid only if it equals a committed state, and two reads in one session must agree.
+
+\begin{table}[H]
+  \centering\small
+  \caption{E4 summary (120\,s per mode).}
+  \label{tab:e4}
+  \begin{tabular}{@{}llrrrr@{}}
+    \toprule
+    Storage & Mode & Queries & Errors & Compactions & p50 / p95 \\
+    \midrule
+    local & leases    & 3,115 & 0 (0\,\%)        & 449 & 148 / 160\,ms \\
+    local & no leases & 3,289 & 460 (14.0\,\%)   & 458 & 144 / 155\,ms \\
+    S3    & leases    & 1,757 & 0 (0\,\%)        & 167 & 238 / 391\,ms \\
+    S3    & no leases & 1,737 & 103 (5.9\,\%)    & 240 & 241 / 352\,ms \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+With leases, every query returned a valid result while 449 compactions committed locally and over 4,500 files were deleted. Without leases, the garbage collector deleted files that running queries had pinned, and those queries failed. Leases cost a few milliseconds of median latency. A longer run exposed a race (lease taken after reading the file list), fixed by one transaction; Table~\ref{tab:e4} is after the fix.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\linewidth]{e4_timeline.png}
+  \caption{E4: query latency and errors over time, with and without leases (local storage).}
+  \label{fig:e4}
+\end{figure}
+
+\subsection{E5: When to Convert}
+
+One hot CSV dataset (1\,M rows) is read by 20 queries and three cold ones (250\,k rows each) once, under four strategies: always native, eager conversion at ingestion, \code{auto} and \code{lazy} ($N = 4$). Figure~\ref{fig:e5} shows cumulative time (conversion plus queries). Native pays about 340\,ms per hot query and ends at 7.8\,s. \code{auto} converts the hot dataset at the fourth read (0.95\,s), then queries Parquet at about 40\,ms and ends at 3.9\,s, within 5\,\% of eager (3.7\,s) without converting cold data. \code{lazy} also pays the bronze copy (1.2\,s) and ends at 5.3\,s, in exchange for snapshots and schema checks before promotion. Adaptive conversion halves the cost of staying native and would beat eager with more cold data.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\linewidth]{e5_adaptive.png}
+  \caption{E5: median cumulative time per strategy (five runs; band: min--max; dots: promotions).}
+  \label{fig:e5}
+\end{figure}
+
+\subsection{E6: Compaction vs DuckLake}
+
+E3's 10,000 small files (not partitioned) were registered 100 per snapshot in HomeLake and DuckLake~\cite{ducklake}, both with PostgreSQL catalogs, and compacted to 128\,MB (Figure~\ref{fig:e6}). Both reached one file; DuckLake's \code{merge\_adjacent\_files} took 2.1\,s, our compactor 3.1\,s. Before compaction a point lookup took 31\,ms on DuckLake but 1,458\,ms on HomeLake, likely because DuckLake skips files by min/max statistics in its catalog, while our view opens every footer. After compaction, execution took 7--24\,ms in HomeLake and 24--30\,ms in DuckLake, whose figure includes reading its catalog (our session pays that while prepared; a full scan takes 87\,ms end to end). Our compaction is on par with DuckLake's; the gap is pruning files before reading them.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.68\linewidth]{e6_ducklake.png}
+  \caption{E6: query execution before and after compaction, HomeLake vs DuckLake.}
+  \label{fig:e6}
+\end{figure}
+
+\subsection{Discussion and Threats to Validity}
+
+Data is synthetic and runs use one machine, so absolute numbers do not transfer. S3 runs have no network latency, which would make small files costlier. E4 uses a retention of 0\,s to expose races that a real window would make rarer, not impossible.
+
+\section{Limitations and Future Work}
+
+\begin{itemize}
+  \item \textbf{Updates:} a changed item replaces all its rows; no SQL UPDATE, DELETE or MERGE.
+  \item \textbf{Schema:} renames are detected as drop plus add; one policy for all datasets.
+  \item \textbf{Compaction:} fixed target size; reads counted per dataset; no file pruning by column statistics (E6).
+  \item \textbf{Sources:} S3 and APIs are polled; a changed PostgreSQL table is re-read whole (no CDC); PDF table cells stay text.
+  \item \textbf{Adaptive modes:} $N$ is fixed per source kind; a promoted dataset never returns to native; \code{auto} has no snapshots or schema checks before promotion.
+  \item \textbf{Gold:} each refresh recomputes the whole result.
+\end{itemize}
+
+\section{Conclusion}
+
+HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL catalog covers the Option~B brief: ten source kinds behind one SQL dialect, schema changes classified and absorbed or quarantined without breaking queries, and compaction that prioritises the data queries read while running beside them without errors, thanks to pinned snapshots and read leases. Source updates and deletes become snapshots, so time travel and lineage survive them. Adaptive modes defer conversion until reads pay for it, and our compaction matches DuckLake's.
+
+\begin{thebibliography}{12}
+\small
+\bibitem{armbrust2021} M.~Armbrust, A.~Ghodsi, R.~Xin, M.~Zaharia. Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics. \emph{CIDR}, 2021.
+\bibitem{deltalake} M.~Armbrust et al. Delta Lake: High-Performance ACID Table Storage over Cloud Object Stores. \emph{PVLDB} 13(12), 2020.
+\bibitem{berenson} H.~Berenson et al. A Critique of ANSI SQL Isolation Levels. \emph{SIGMOD}, 1995.
+\bibitem{calcite} E.~Begoli et al. Apache Calcite: A Foundational Framework for Optimized Query Processing over Heterogeneous Data Sources. \emph{SIGMOD}, 2018.
+\bibitem{ocfhp} B.~Sun et al. OCF-HP: An Offline Compaction Framework Based on Hotspot Prediction for Data Lakehouse. \emph{ICETIS}, 2024, pp.~733--741.
+\bibitem{lyu} Y.~Lyu, X.~Fan, K.~Liu. An Optimized Strategy for Small Files Storing and Accessing in HDFS. \emph{IEEE CSE and EUC}, 2017, pp.~611--614.
+\bibitem{klettke} M.~Klettke, U.~St\"orl, M.~Shenavai, S.~Scherzinger. NoSQL Schema Evolution and Big Data Migration at Scale. \emph{IEEE Big Data}, 2016, pp.~2764--2774.
+\bibitem{duckdb} M.~Raasveldt, H.~M\"uhleisen. DuckDB: an Embeddable Analytical Database. \emph{SIGMOD}, 2019.
+\bibitem{iceberg} Apache Iceberg. Table Spec. \url{https://iceberg.apache.org/spec/} (accessed 2026-12-18).
+\bibitem{hudi} Apache Hudi. Compaction. \url{https://hudi.apache.org/docs/compaction/} (accessed 2026-12-18).
+\bibitem{ducklake} DuckLake. Specification: Introduction. \url{https://ducklake.select/docs/stable/specification/introduction} (accessed 2026-12-18).
+\bibitem{uci} G.~Hebrail, A.~Berard. Individual Household Electric Power Consumption. UCI Machine Learning Repository, 2006. \url{https://doi.org/10.24432/C58K54}.
+\end{thebibliography}
+
+\appendix
+\section*{Appendix (not counted)}
+
+\paragraph{A. Reproduction.} See \code{README.md} and \code{experiments/README.md} for the repository layout and reproduction steps.
+
+\paragraph{B. CLI commands.}\mbox{}
+
+\begin{center}\small
+  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.47\linewidth}X@{}}
+    \toprule
+    Command & Purpose \\
+    \midrule
+    \code{homelake init} & create the catalog tables \\
+    \code{homelake sources}, \code{source add NAME URI}, \code{source remove NAME} & list, declare and delete sources in \code{homelake.toml} \\
+    \code{homelake ingest [SOURCE]} & one ingestion pass (new, changed or deleted items only) \\
+    \code{homelake monitor} & ingest new or changed items as they appear (local folders on file events) \\
+    \code{homelake sql "SELECT ..." [--as-of DS=N]} & unified SQL, optionally over earlier snapshots (\code{FROM ds AS OF N}) \\
+    \code{homelake shell} & interactive SQL \\
+    \code{homelake history DATASET} & schema versions and snapshots \\
+    \code{homelake why DATASET "COND"} & lineage of matching rows (silver, bronze, source; gold: SQL, inputs) \\
+    \code{homelake compact [DATASET] [--loop]} & merge small files \\
+    \code{homelake gc [--dry-run]} & delete files no snapshot or reader needs \\
+    \code{homelake rebuild DATASET} & regenerate silver from bronze (gold: re-run its SQL) \\
+    \code{homelake promote [DATASET]} & convert hot \code{auto}/\code{lazy} datasets to Parquet (or one now) \\
+    \code{homelake gold [NAME [SQL]]}, \code{gold --stale} & build, list or refresh gold datasets \\
+    \code{homelake studio} & launch the web UI \\
+    \code{homelake reset --yes} & empty the catalog and delete the lake \\
+    \bottomrule
+  \end{tabularx}
+\end{center}
+
+\end{document}
