@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** implemented (2026-12-13). DuckLake comparison is future work.
+> **Status:** implemented (2026-12-13). DuckLake compaction is compared in E6.
 
 ## Goal
 
@@ -12,7 +12,7 @@ A small lakehouse where **DuckDB** runs unified SQL over immutable **Parquet** f
 4. **Snapshot isolation:** compaction never disrupts active queries.
 5. **Native first:** data stays in its native format until reading it costs more than converting it.
 
-DuckLake / Delta / Iceberg are compared **qualitatively** in the report.
+DuckLake / Delta / Iceberg are compared **qualitatively** in the report; DuckLake compaction also in E6.
 
 ![HomeLake architecture](architecture.svg)
 
@@ -27,8 +27,8 @@ Source: [`architecture.drawio`](architecture.drawio) (export PNG/SVG with draw.i
 | **Connectors** | One per kind (`discover()`, `relation()`, `raw()`, `replay()`): CSV, JSON, Parquet, Avro, Excel and PostgreSQL use DuckDB readers; XML, ORC, PDF and REST APIs use small Python adapters. Each source is `ingest` (copied, versioned), `federate` (read in place on every query), `auto` (federated until hot, then ingested) or `lazy` (copied to bronze only until hot, then silver is rebuilt). |
 | **Ingestion pipeline** | Copy the raw item to `bronze/` → read it back from bronze → Schema Inspector → typed Parquet in staging → commit. Data becomes visible only on commit. Each silver row carries its ingestion id (`_hl_ingest_id`, hidden from queries), so its origin survives compaction. `homelake rebuild` regenerates silver from bronze. A `lazy` item stops after the schema check: the append commits with no files and the dataset stays in layer `bronze`. |
 | **Schema Inspector** | Compares the incoming schema with the current version and classifies the change (see below). |
-| **Monitor** | `homelake monitor` polls ingest sources (files every 10 s, APIs every 300 s) and ingests new or changed items, using the fingerprints stored in the catalog. Each poll also promotes the `auto`/`lazy` datasets whose decayed native reads reached `PROMOTE_READS` (default 4, E1's break-even; `homelake promote` does the same by hand). |
-| **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. Federated sources are attached in place; a `lazy` dataset not yet promoted is a view over its bronze copies, read with the connector that made them. A promoted dataset keeps its name, so the same SQL reads Parquet after promotion. Every query of native data counts one read. `hl.*` exposes the catalog read-only. Only what the query references is prepared. Time travel: `--as-of ds=42` (CLI) or the "As of" box (Studio). |
+| **Monitor** | `homelake monitor` polls ingest sources (files every 10 s, APIs every 300 s) and ingests new or changed items, using the fingerprints stored in the catalog. A changed item commits a `replace` (its old rows dropped by ingestion id), an item gone from the source a `delete`. Each poll also promotes the `auto`/`lazy` datasets whose decayed native reads reached `PROMOTE_READS` (default 4, E1's break-even; `homelake promote` does the same by hand). |
+| **Query Service** | Each dataset is a DuckDB view over a **pinned snapshot's file list** (not a glob), held by a read lease while the query runs. Federated sources are attached in place; a `lazy` dataset not yet promoted is a view over its bronze copies, read with the connector that made them. A promoted dataset keeps its name, so the same SQL reads Parquet after promotion. Every query of native data counts one read. `hl.*` exposes the catalog read-only. Only what the query references is prepared. Time travel: `FROM ds AS OF 42` in SQL, `--as-of ds=42` (CLI) or the "As of" box (Studio). |
 | **Gold** | `homelake gold NAME "SQL"` runs a query through the Query Service and materializes the result as one Parquet file in `gold/`. Each refresh is one snapshot whose summary records the SQL and the input snapshots, so stale gold tables can be detected (`--stale`). |
 | **Compactor** | Background middleware (the brief's "middleware that monitors storage partitions"): score partitions by small files × recent reads (`hl.partition_stats`; a query counts as a read of every partition of each dataset it references, so the score separates hot from cold datasets, not partitions within one) → bin-pack small files → throttle to a per-cycle byte budget, hottest first → rewrite into `silver/` (not yet committed) → commit a new snapshot. Gold is skipped. |
 | **GC** | Deletes files removed by a commit once no read lease references them and the retention has passed, plus orphan files no commit references. Bronze is never deleted. |
@@ -65,6 +65,7 @@ See [`experiments/README.md`](../experiments/README.md).
 | Compaction | E3: ~10k small files before vs after; target-size sweep; workload-aware vs baseline policy |
 | Consistency | E4: readers, appender, compactor and GC concurrently: 0 errors, every result a committed state |
 | Native first | E5: hot dataset + cold tail; cumulative time for native, eager, `auto` and `lazy` |
+| Compaction vs DuckLake | E6: E3's small files, our compactor vs `ducklake_merge_adjacent_files` |
 
 ## Decisions
 

@@ -9,8 +9,9 @@ Adaptive SQL lakehouse for heterogeneous data sources: unified SQL, schema evolu
 ## What it does
 
 - **Heterogeneous sources:** CSV, JSON, Parquet, Avro, ORC, XML, Excel, PDF, PostgreSQL, REST APIs, local folders or S3 (RustFS).
-- **Unified SQL:** one DuckDB query joins ingested datasets, federated (read-in-place) sources and the catalog itself (`hl.*`), with time travel (`--as-of`).
-- **Schema evolution:** changes are detected on ingest; compatible ones evolve the schema, breaking ones go to quarantine.
+- **Unified SQL:** one DuckDB query joins ingested datasets, federated (read-in-place) sources and the catalog itself (`hl.*`), with time travel (`FROM ds AS OF 42` or `--as-of ds=42`).
+- **Schema evolution:** changes are detected on ingest; compatible ones evolve the schema, breaking ones (including BIGINT to DOUBLE above 2^53) go to quarantine.
+- **Source updates:** a file rewritten or deleted at the source (or a changed PostgreSQL table) replaces or drops its rows in a new snapshot; older snapshots keep them.
 - **Small-file compaction:** a middleware merges small Parquet files, prioritising the datasets queries actually read.
 - **Consistency:** every change is a snapshot in a PostgreSQL catalog; running queries keep their snapshot while compaction commits.
 
@@ -63,6 +64,7 @@ uv run homelake ingest sales_csv                        # schema v1
 printf 'id,customer_id,amount,channel\n2,10,1.0,web\n' > data/raw/sales/b.csv
 uv run homelake ingest sales_csv                        # new column -> schema v2
 uv run homelake sql "SELECT * FROM sales_csv" --as-of sales_csv=1
+uv run homelake sql "SELECT * FROM sales_csv AS OF 1"   # same, in SQL
 uv run homelake history sales_csv
 
 # Compaction, garbage collection, gold
