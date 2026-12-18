@@ -8,13 +8,13 @@ Repository: [github-link](https://github.com/Paul-Y5/soda2-homelake)
 
 ## Abstract
 
-Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. Lakehouses offer SQL over open formats, but ingestion creates small files that slow queries, and maintenance must not break running queries. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 25× locally and 66× on S3; and 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
+Data for one question is often split across files, databases, object stores and web APIs, in many formats, with schemas that change over time. We present HomeLake, a small lakehouse on Python, DuckDB and Parquet, with a PostgreSQL catalog acting as transaction log. It reads ten source kinds, in place or ingested into Parquet. Three mechanisms are our own: a schema-change classifier with a per-class policy, a workload-aware compaction middleware, and snapshot isolation with read leases. One query joins nine formats with identical rows federated or ingested; all ten schema batches get the expected decision; compaction cuts 10,000 files to 4 and scan latency by 22–28× locally and 53–75× on S3; 3,115 queries run during 449 compactions with zero errors, against 14.0 % errors without leases; and converting data only once it is read four times costs half as much as never converting and within 5 % of converting everything up front.
 
 ## 1. Introduction
 
 Answering one question often means joining CSV exports, spreadsheets, databases and live APIs. The lakehouse architecture [1, 2] addresses this by keeping data in open columnar files on cheap storage and adding a metadata layer that provides tables, transactions and SQL.
 
-Our motivating scenario, our choice and not the brief's, is a smart-home assistant: it needs sensor readings, device files, price APIs and manuals together, and it is the setting of our synthetic data.
+Our motivating scenario is a smart-home assistant: it needs sensor readings, device files, price APIs and manuals together.
 
 Option B adds three problems to plain SQL access:
 
@@ -52,9 +52,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 **Catalog.** PostgreSQL tables (schema `hl`) store datasets, fingerprints of items already seen, schema versions with their changes, snapshots, the data files of each snapshot, quarantined items, read leases and decayed read counts. Sources are declared in `homelake.toml`. Queries can join catalog tables such as `hl.snapshots` with data.
 
-**Storage.** Two interchangeable backends implement one interface: a local folder and an S3-compatible store, tested against RustFS. Only the S3 API is used, so other S3 stores need only configuration. DuckDB reads `s3://` URLs through `httpfs`.
-
-**Course challenges.** Discovery and metadata extraction (Sec. 4), schema heterogeneity and drift (Sec. 5), source abstraction (catalog datasets, ingest or federate per source) and query processing across sources (Sec. 6) each map to a mechanism and an experiment (E1–E4).
+**Storage.** Two interchangeable backends implement one interface: a local folder and an S3-compatible store, tested against RustFS. DuckDB reads `s3://` URLs through `httpfs`.
 
 ## 4. Unified SQL over Heterogeneous Sources
 
@@ -69,9 +67,11 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 | REST / JSON API | `httpx` to Arrow |
 | Any file kind on S3 | `s3://bucket/pattern` URIs |
 
-*Table 2. Source kinds and how they are read.*
+*Table 1. Source kinds and how they are read.*
 
 **Two modes.** In `ingest` mode, items are copied into the lake and versioned; queries read Parquet and can use time travel (`--as-of DATASET=SNAPSHOT`). In `federate` mode the source is read in place on every query: always fresh, but each query pays the source's cost.
+
+**Updates.** Files are immutable, so a changed item (new fingerprint; for PostgreSQL, row count and newest `xmin`) is re-ingested as one `replace` snapshot: its new files, minus the rows its earlier ingestions wrote, found by their hidden ingest id. Files that compaction mixed with other rows are rewritten without them. Older snapshots keep the old rows for time travel, and `rebuild` replays only each item's latest copy.
 
 **Adaptive modes.** An `auto` source is federated; a `lazy` source is copied to bronze only (schema checked, snapshot committed, no Parquet) and queries read the bronze copies. Each query that reads native data counts one decayed read. At N reads, `homelake promote` (or the monitor) converts the dataset under the same name, so the same SQL now reads Parquet. N follows ski rental: convert once the extra cost of native reads equals one conversion, which is E1's break-even (3 to 6), so N defaults to 4.
 
@@ -89,7 +89,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 | add, widen, rename | evolve | new schema version, then append |
 | incompatible, typed to text | quarantine | item parked in `hl.quarantine`, nothing committed |
 
-*Table 3. Schema-change policy.*
+*Table 2. Schema-change policy.*
 
 Typed-to-text is breaking even though every value fits in a string, because queries written for the typed column (`sum(value)`) would stop binding.
 
@@ -99,7 +99,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Problem.** Each ingestion commit creates at least one file per partition, so frequent small batches produce thousands of tiny files, each adding open, metadata and footer costs to a scan.
 
-**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` is a read count stored per partition and decayed with a one-hour half-life. A query counts as a read of every partition of each dataset it references, so the score separates hot datasets from cold ones, not partitions within one. The logarithm keeps one hot partition from starving the rest.
+**Monitor and scorer.** A cycle lists files below a small-file threshold (16 MB) per partition; partitions with fewer than five are skipped. The baseline score is the small-file count; the workload-aware score is `small_files × (1 + log(1 + reads))`, where `reads` counts the queries that referenced the dataset, decayed with a one-hour half-life, so the score separates hot datasets from cold ones. The logarithm keeps one hot partition from starving the rest.
 
 **Bin packing and budget.** Small files of each partition are packed by first-fit decreasing into bins of the target size (128 MB by default). All bins compete for one per-cycle budget of input bytes: the highest-scoring run first, the rest wait.
 
@@ -115,7 +115,7 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 **Nine formats, one query.** A smart home with one source per format (readings JSON, devices CSV, tariffs Parquet, owners PostgreSQL, rooms Excel, alerts XML, maintenance Avro, firmware ORC, manuals PDF) was queried by a single SQL statement joining all nine. Federated and ingested runs returned the same 40 rows: 160 ms federated against 93 ms ingested (median of 30), with 0.37 s to ingest all nine.
 
-**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 4, Figure 2). Results were identical in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly over Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
+**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 3, Figure 2). Results were identical in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly over Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
 
 | Readings | Federated | Ingested | Speed-up | Ingest (once) | Break-even |
 |---|---|---|---|---|---|
@@ -124,17 +124,17 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 | 1 M | 432 ms | 98 ms | 4.4× | 0.99 s | 3 |
 | 5 M | 827 ms | 218 ms | 3.8× | 2.14 s | 4 |
 
-*Table 4. E1: federated vs ingested four-source join (median of 30).*
+*Table 3. E1: federated vs ingested four-source join (median of 30).*
 
 ![E1 scale](../experiments/results/figures/e1_scale.png)
 
 *Figure 2. E1: latency of the four-source join as data grows.*
 
-APIs were left out of the benchmark because network latency is not reproducible: federating one adds the request to every query, ingesting it pays once.
+APIs were left out of the benchmark because network latency is not reproducible.
 
 ### 7.2 E2: Schema Evolution
 
-One dataset received ten Parquet batches of 10,000 rows: the first created the schema and each of the others injected one change. All ten decisions matched the policy of Table 3. The schema reached version 4; the two breaking batches were quarantined and the visible row count stayed at 80,000. After every batch, three queries written for version 1 (count, sum by device, latest reading) still returned correct results, and time travel to the first snapshot returned the original data. 
+One dataset received ten Parquet batches of 10,000 rows: the first created the schema and each of the others injected one change. All ten decisions matched the policy of Table 2. The schema reached version 4; the two breaking batches were quarantined and the visible row count stayed at 80,000. After every batch, three queries written for version 1 (count, sum by device, latest reading) still returned correct results, and time travel to the first snapshot returned the original data. 
 
 ### 7.3 E3: Small Files
 
@@ -158,7 +158,7 @@ One dataset received ten Parquet batches of 10,000 rows: the first created the s
 
 ### 7.4 E4: Consistency during Compaction
 
-Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 120 s, starting from 2,000 small files (Table 5, Figure 6). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
+Four reader threads, one appender, the compactor and the garbage collector (retention 0) ran together for 120 s, starting from 2,000 small files (Table 4, Figure 6). A result is valid only if it equals a state some commit produced, and two reads in one session must agree.
 
 | Storage | Mode | Queries | Errors | Compactions | p50 / p95 |
 |---|---|---|---|---|---|
@@ -167,11 +167,11 @@ Four reader threads, one appender, the compactor and the garbage collector (rete
 | S3 | leases | 1,757 | 0 (0 %) | 167 | 238 / 391 ms |
 | S3 | no leases | 1,737 | 103 (5.9 %) | 240 | 241 / 352 ms |
 
-*Table 5. E4 summary (120 s per mode).*
+*Table 4. E4 summary (120 s per mode).*
 
 With leases, every query returned a valid result while 449 compactions committed locally and over 4,500 files were deleted. Without leases, the garbage collector deleted files that running queries had pinned and those queries failed on a missing file. On S3 fewer compactions ran in the same time, so fewer queries failed. Leases changed median latency by only a few milliseconds.
 
-A longer run (120 s instead of 30 s) exposed a race: a session read the file list and only then took the lease, so a compaction and the garbage collector could delete those files in between. The lease is now taken in the transaction that reads the current snapshot; Table 5 is after the fix.
+A longer run exposed a race: the lease was taken after reading the file list, so the garbage collector could delete those files in between. It is now taken in the same transaction; Table 4 is after the fix.
 
 ![E4 timeline](../experiments/results/figures/e4_timeline.png)
 
@@ -179,7 +179,7 @@ A longer run (120 s instead of 30 s) exposed a race: a session read the file lis
 
 ### 7.5 E5: When to Convert
 
-One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4); medians of five runs. Figure 7 shows the cumulative time (conversion plus queries). Native pays about 340 ms on every hot query and ends at 7.8 s. `auto` follows native until the fourth read, converts the hot dataset (0.95 s) and then queries Parquet at about 40 ms, ending at 3.9 s: below eager until the last cold read (query 17) and within 5 % of it at the end (3.7 s), without converting the cold datasets. `lazy` pays the bronze copy up front (1.2 s) and its promotion (0.85 s), ending at 5.3 s, in exchange for snapshots and schema checks before promotion. Here conversion is cheap relative to native reads, so converting everything up front still wins narrowly; adaptive conversion halves the cost of staying native and would gain over eager with more or larger cold datasets.
+One hot CSV dataset (1 M rows) is read by 20 queries and three cold ones (250 k rows each) are read once, under four strategies: always native, eager conversion at ingestion, `auto` and `lazy` (N = 4). Figure 7 shows the cumulative time (conversion plus queries). Native pays about 340 ms on every hot query and ends at 7.8 s. `auto` follows native until the fourth read, converts the hot dataset (0.95 s) and then queries Parquet at about 40 ms, ending at 3.9 s: below eager until the last cold read (query 17) and within 5 % of it at the end (3.7 s), without converting the cold datasets. `lazy` pays the bronze copy up front (1.2 s) and its promotion (0.85 s), ending at 5.3 s, in exchange for snapshots and schema checks before promotion. Adaptive conversion halves the cost of staying native and would beat eager with more or larger cold datasets.
 
 ![E5 adaptive](../experiments/results/figures/e5_adaptive.png)
 
@@ -191,12 +191,12 @@ Data is synthetic and runs are on one machine, so absolute numbers do not transf
 
 ## 8. Limitations and Future Work
 
-- Updates: datasets are append-only; there is no row-level UPDATE, DELETE or MERGE.
+- Updates: a changed item replaces all its rows, even for one changed row; there is no SQL UPDATE, DELETE or MERGE, and items deleted at the source stay in the lake.
 - Schema: renames are detected as drop plus add; one policy for all datasets; BIGINT to DOUBLE may lose precision above 2^53.
-- Compaction: fixed target size; reads are counted per dataset. Counting the partitions a query scans (from DuckDB's file log) picked the right partition in a test but did not speed the query up: the view opens every file's footer (`union_by_name`), so the total file count dominates. Pruning files by partition before building the view would make it pay.
-- Sources: S3 and APIs are polled (local folders use file events); PostgreSQL has no change fingerprint or incremental ingestion; PDF tables need ruling lines, and their cells stay text.
+- Compaction: fixed target size; reads are counted per dataset, since per-partition counts did not speed queries up while each view opens every file's footer.
+- Sources: S3 and APIs are polled (local folders use file events); a changed PostgreSQL table is re-read whole (no incremental ingestion or CDC); PDF table cells stay text.
 - Adaptive modes: N is fixed per source kind, not estimated per source; a promoted dataset never returns to native; `auto` has no snapshots or schema checks before promotion.
-- Gold: each refresh recomputes the whole result; refresh order between dependent gold tables is not managed.
+- Gold: each refresh recomputes the whole result.
 - Platform: the Studio is localhost-only; time travel is a query option, not `AS OF` syntax; no measured comparison with DuckLake.
 
 ## 9. Conclusion
