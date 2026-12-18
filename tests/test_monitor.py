@@ -113,3 +113,30 @@ def test_a_rewritten_file_replaces_its_rows(setup, tmp_path):
     qs = QueryService(catalog, LocalStore(str(tmp_path / "lake")), [])
     ids = qs.sql("SELECT id FROM s ORDER BY id").column("id").to_pylist()
     assert ids == [1, 3, 9]
+
+
+def test_a_changed_database_table_replaces_its_rows(catalog, tmp_path):
+    """Postgres tables are fingerprinted, so an UPDATE at the source reaches the lake."""
+    import psycopg
+
+    from homelake.config import settings
+
+    with psycopg.connect(settings.pg_dsn, autocommit=True) as pg:
+        pg.execute("DROP TABLE IF EXISTS public.mon_orders")
+        pg.execute(
+            "CREATE TABLE public.mon_orders AS SELECT g AS id, 1 AS qty FROM generate_series(1, 3) g"
+        )
+    cfg = tmp_path / "homelake.toml"
+    cfg.write_text(
+        f'[sources.crm]\nkind = "postgres"\nuri = "{settings.pg_dsn}"\n'
+        'options = { tables = ["public.mon_orders"] }\n'
+    )
+    store = LocalStore(str(tmp_path / "lake"))
+    monitor = Monitor(lambda: load_sources(cfg), catalog, store, interval_s=10, api_interval_s=300)
+    assert len(monitor.poll_once(now=0)) == 1
+    assert monitor.poll_once(now=10) == []  # unchanged: not ingested again
+    with psycopg.connect(settings.pg_dsn, autocommit=True) as pg:
+        pg.execute("UPDATE public.mon_orders SET qty = 5 WHERE id = 2")
+    assert len(monitor.poll_once(now=20)) == 1
+    qs = QueryService(catalog, store, [])
+    assert qs.sql("SELECT sum(qty) AS q, count(*) AS n FROM crm").to_pylist() == [{"q": 7, "n": 3}]
