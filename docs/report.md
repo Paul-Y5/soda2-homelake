@@ -14,7 +14,7 @@ Data for one question is often split across files, databases, object stores and 
 
 Answering one question often means joining CSV exports, spreadsheets, databases and live APIs. The lakehouse architecture [1, 2] addresses this by keeping data in open columnar files on cheap storage and adding a metadata layer that provides tables, transactions and SQL.
 
-Our motivating scenario, chosen by us and not required by the brief, is a smart-home assistant: it needs sensor readings, device files, price APIs and manuals together, and it is the setting of our synthetic data.
+Our motivating scenario, our choice and not the brief's, is a smart-home assistant: it needs sensor readings, device files, price APIs and manuals together, and it is the setting of our synthetic data.
 
 Option B adds three problems to plain SQL access:
 
@@ -36,7 +36,7 @@ Our focus is data management around the query engine, not raw query speed: DuckD
 
 **Small files.** Merge strategies based on bin packing [6] reduce metadata and open costs in HDFS. Delta's `OPTIMIZE` and Iceberg's `rewrite_data_files` bin-pack small files; OCF-HP [5] schedules Hudi compaction by predicted hot partitions, of which our scorer is a simple form.
 
-**Consistency.** Snapshot isolation [3] lets readers see a fixed state while writers commit. Lakehouses get it from immutable files and a versioned file list; the remaining risk is deleting files an old snapshot still needs, which Iceberg and Delta handle with time-based retention. We add explicit read leases.
+**Consistency.** Snapshot isolation [3] lets readers see a fixed state while writers commit. Lakehouses get it from immutable files and a versioned file list; the remaining risk is deleting files an old snapshot still needs, which Iceberg and Delta handle with time-based retention. We add read leases.
 
 ## 3. Architecture
 
@@ -107,13 +107,13 @@ Typed-to-text is breaking even though every value fits in a string, because quer
 
 ## 7. Experimental Evaluation
 
-**Setup.** DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on one laptop (Intel Core i7-1355U, 12 threads, 15 GB RAM, Python 3.12). E1 and E2 use local storage; E3 and E4 also run on RustFS 1.0.7 (S3, same machine). Each experiment generates deterministic synthetic smart-home data, uses its own catalog and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
+**Setup.** DuckDB 2.0.1, PyArrow 26 and PostgreSQL 17 in Docker on one laptop (Intel Core i7-1355U, 12 threads, 15 GB RAM, Python 3.12). E1 and E2 use local storage; E3 and E4 also run on RustFS 1.0.7 (S3, same machine). Each experiment generates deterministic synthetic smart-home data (for control; the demo also runs on real household readings [12]), uses its own catalog and lake, and reports medians. Scripts are in `experiments/`, raw results in `experiments/results/`.
 
 ### 7.1 E1: Unified SQL
 
 **Nine formats, one query.** A smart home with one source per format (readings JSON, devices CSV, tariffs Parquet, owners PostgreSQL, rooms Excel, alerts XML, maintenance Avro, firmware ORC, manuals PDF) was queried by a single SQL statement joining all nine. Federated and ingested runs returned the same 40 rows: 160 ms federated against 93 ms ingested (median of 30), with 0.37 s to ingest all nine.
 
-**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 4, Figure 2). Results were identical in both modes. Federated latency grows with the source because every query re-parses JSON; ingested latency grows slowly over compressed Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
+**Scale.** A four-source join was run as readings grew from 10 thousand to 5 million rows (Table 4, Figure 2). Results were identical in both modes. Federated latency grows because every query re-parses JSON; ingested latency grows slowly over Parquet. Ingestion is paid once and breaks even after 3 to 6 queries.
 
 | Readings | Federated | Ingested | Speed-up | Ingest (once) | Break-even |
 |---|---|---|---|---|---|
@@ -185,7 +185,7 @@ Data is synthetic and runs are on one machine, so absolute numbers do not transf
 - Compaction: fixed target size; reads counted per dataset, not per partition scanned.
 - Sources: the monitor polls; PostgreSQL has no change fingerprint or incremental ingestion; PDF tables are not extracted; the access mode is chosen by hand, although E1 suggests switching a federated source to ingested after 3 to 6 reads.
 - Gold: each refresh recomputes the whole result; refresh order between dependent gold tables is not managed.
-- Platform: the Studio is localhost-only without authentication; time travel is a query option, not `AS OF` syntax; no measured comparison with DuckLake.
+- Platform: the Studio is localhost-only; time travel is a query option, not `AS OF` syntax; no measured comparison with DuckLake.
 
 ## 9. Conclusion
 
@@ -204,6 +204,7 @@ HomeLake shows that a small set of mechanisms around DuckDB and a PostgreSQL cat
 9. Apache Iceberg. Table Spec. https://iceberg.apache.org/spec/ (accessed 2026-12-18).
 10. Apache Hudi. Compaction. https://hudi.apache.org/docs/compaction/ (accessed 2026-12-18).
 11. DuckLake. Specification: Introduction. https://ducklake.select/docs/stable/specification/introduction (accessed 2026-12-18).
+12. G. Hebrail and A. Berard. "Individual Household Electric Power Consumption," UCI Machine Learning Repository, 2006. [Online]. Available: https://doi.org/10.24432/C58K54.
 
 ## Appendix (not counted)
 

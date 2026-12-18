@@ -33,6 +33,25 @@ Run commands from the repository root. Lake files go to `data/lake/` (or the Rus
 ## Demo
 
 ```bash
+# Real household consumption (UCI, 2 M readings, CC BY 4.0) + real meter rooms
+# + synthetic illustrative tariffs: energy and cost per room
+uv run python experiments/datagen.py --real
+uv run homelake ingest household && uv run homelake ingest meters && uv run homelake ingest tariffs
+uv run homelake sql "SELECT m.room, round(sum(u.wh) / 1000) AS kwh, round(sum(u.wh * t.cents_kwh) / 100000) AS eur
+  FROM household UNPIVOT (wh FOR meter IN (kitchen_wh, laundry_wh, climate_wh, other_wh)) u
+  JOIN meters m ON m.meter = u.meter JOIN tariffs t ON t.hour = hour(u.ts) GROUP BY 1 ORDER BY kwh DESC"
+uv run homelake compact household                       # 48 monthly files -> 1
+
+# Should the water heater run now? Federated: hub DB (PostgreSQL), daily meters
+# (Parquet), live price (API); ingested: real household history (CSV)
+uv run homelake sql "WITH p AS (SELECT max_by(price, time) FILTER (WHERE time <= now() AT TIME ZONE 'UTC') AS now_mwh, avg(price) AS avg_mwh FROM energy_price),
+  d AS (SELECT round(avg(climate_kwh), 1) AS kwh_day FROM meter_daily),
+  h AS (SELECT round(avg(climate_wh) * 60 / 1000, 2) AS kwh_hour FROM household WHERE hour(ts) = hour(now()))
+  SELECT s.device, s.is_on, round(p.now_mwh, 1) AS eur_mwh_now, round(p.avg_mwh, 1) AS eur_mwh_avg, d.kwh_day, h.kwh_hour,
+    CASE WHEN p.now_mwh <= p.avg_mwh THEN 'run it now' ELSE 'wait for a cheaper hour' END AS advice
+  FROM home_db.home.device_state s, p, d, h WHERE s.device = 'water heater'"
+uv run python experiments/datagen.py --state            # hub changes states: re-query, no ingest
+
 # Live data: weather and air quality (ingested), electricity price (federated)
 uv run homelake ingest
 uv run homelake sql "SELECT * FROM weather ORDER BY time DESC LIMIT 5"

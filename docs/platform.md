@@ -16,18 +16,12 @@ A single DuckDB session where everything is a table:
 |---|---|---|
 | `<dataset>` | Ingested data: a view over a **pinned snapshot** of Parquet files | `sales_csv` |
 | `<gold>` | A curated table materialized from SQL (`homelake gold`), queried like any dataset | `by_channel` |
-| `<source>` (federated) | Read in place: CSV/JSON/Parquet glob, PostgreSQL table | `crm.public.customers` |
+| `<source>` (federated) | Read in place: file glob, PostgreSQL table or REST API | `meter_daily`, `home_db.home.device_state`, `energy_price` |
 | `hl.*` | The catalog itself, read-only | `hl.snapshots`, `hl.schema_versions`, `hl.data_files`, `hl.quarantine` |
 
 So a single query can mix data and metadata:
 
 ```sql
--- Revenue per customer segment: Parquet (ingested CSV) + live PostgreSQL
--- (needs a public.customers table in the crm database; nothing creates it)
-SELECT c.segment, sum(s.amount)
-FROM sales_csv s JOIN crm.public.customers c USING (customer_id)
-GROUP BY 1;
-
 -- Which schema version did each file come from? (data + catalog)
 SELECT f.partition, f.schema_version, count(*) AS files
 FROM hl.data_files f WHERE f.removed_snapshot IS NULL GROUP BY 1, 2;
@@ -61,7 +55,7 @@ Quarantine stays in the CLI or the SQL tab (`hl.quarantine`). The Ingest tab run
 Written for the CLI. With the Studio, steps 2–4 use the *Ingest*, *SQL* and *Catalog* tabs, step 5 uses the *Compaction* tab, and the *Lineage* tab traces a row after step 7.
 
 1. `docker compose up -d && homelake init`
-2. Drop CSV + JSON files into `data/raw/`, then `homelake ingest`. Run a join with PostgreSQL.
+2. Fetch the real household data (`experiments/datagen.py --real`: 2 M real readings in 48 CSV files, real meter rooms, synthetic tariffs), drop CSV + JSON files into `data/raw/`, then `homelake ingest`. Run the per-room energy join (real readings × real meter rooms × synthetic tariffs) and the "should the water heater run now?" query, which mixes federated PostgreSQL, Parquet and API with ingested CSV; `datagen.py --state` changes the hub states and the next query sees them without ingesting.
 3. Add a column to new CSV files, then ingest. `SELECT * FROM hl.schema_versions` shows v2 (`add_column`). Old and new rows are both queryable.
 4. Send a file with an incompatible type. It shows up in `hl.quarantine`. Queries are unaffected.
 5. Generate 5k small files and count them in `hl.data_files`. Start the query loop and compact. File count drops, latency drops, and errors stay at 0.
@@ -82,4 +76,4 @@ Only the two cheap ideas are kept:
 - Authentication and multi-user access.
 - A custom SQL parser. DuckDB is the engine; time travel inside the SQL text (`FROM ds AS OF 42`) would need a small rewrite and is future work.
 - Studio: running GC from the Compaction tab, and per-partition read counts (today a query counts as a read of every partition of the datasets it references).
-- Smart Home ingestion as a real deployment (the experiments use synthetic smart-home data).
+- Smart Home ingestion as a real deployment. The demo uses real household consumption (UCI) plus live weather and price APIs; the experiments use synthetic smart-home data, for control.
