@@ -9,7 +9,7 @@ can be driven step by step from a terminal during the presentation.
     homelake source remove NAME   delete a source declaration
     homelake compact [DATASET]    merge small files (--loop to keep running)
     homelake gc [--dry-run]       delete files no snapshot or reader needs anymore
-    homelake sql "SELECT ..."     unified SQL (add --as-of ds=42 for time travel)
+    homelake sql "SELECT ..."     unified SQL (FROM ds AS OF 42 or --as-of ds=42: time travel)
     homelake shell                interactive SQL REPL
     homelake history DATASET      schema versions + snapshots
     homelake why DATASET "COND"   where matching rows came from (silver, bronze, source; gold: SQL, inputs)
@@ -48,7 +48,7 @@ from homelake.platform.sources import (
     remove_source,
 )
 from homelake.query import QueryService, gold, lineage
-from homelake.query.service import referenced_names
+from homelake.query.service import referenced_names, split_as_of
 from homelake.storage import LocalStore, ObjectStore, connect, make_store, uses_s3
 
 MAX_ROWS = 40
@@ -285,9 +285,10 @@ def cmd_source(args) -> int:
 
 def cmd_sql(args) -> int:
     qs = _query_service(args)
-    with qs.session(_parse_as_of(args.as_of), referenced_names(args.query)) as con:
+    query, as_of = split_as_of(args.query, _parse_as_of(args.as_of))
+    with qs.session(as_of, referenced_names(query)) as con:
         _warn_skipped(qs)
-        _run(con, args.query)
+        _run(con, query)
     return 0
 
 
