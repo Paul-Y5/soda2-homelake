@@ -123,18 +123,17 @@ class XmlConnector(_PyFileConnector):
         rows = []
         for _, elem in ET.iterparse(src):
             if elem.tag == tag:
-                row = dict(elem.attrib)  # atributos: {"id": "1"}
-                for child in elem:  # filhos: <name>, <price>
+                row = dict(elem.attrib)  # attributes: {"id": "1"}
+                for child in elem:  # children: <name>, <price>
                     row[child.tag] = child.text
                 rows.append(row)
-                elem.clear()  # liberta memória
+                elem.clear()  # free memory
         return con.from_arrow(pa.Table.from_pylist(rows))
 
 
 class PdfConnector(_PyFileConnector):
-    """PDF -> rows. Two possible meanings, pick one and say so in the report:
-    (a) tables inside the PDF (pdfplumber.extract_tables), or
-    (b) one row per page: (file, page, text) — enables SQL full-text-ish queries.
+    """PDF -> one row per page: (file, page, text), for full-text-style SQL.
+    Extracting tables inside the PDF (pdfplumber.extract_tables) is future work.
     """
 
     kind = "pdf"

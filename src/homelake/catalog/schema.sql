@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS hl.sources (
     uri         TEXT NOT NULL,
     options     JSONB NOT NULL DEFAULT '{}',
     mode        TEXT NOT NULL DEFAULT 'ingest',  -- ingest | federate
-    last_seen   JSONB                   -- monitor watermark (etags, mtimes, max(id), ...)
+    last_seen   JSONB                   -- monitor watermark (fingerprints of seen items)
 );
 
 CREATE TABLE IF NOT EXISTS hl.datasets (
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS hl.snapshots (
     dataset_id  INT REFERENCES hl.datasets,
     snapshot_id BIGINT NOT NULL,
     parent_id   BIGINT,
-    operation   TEXT NOT NULL,          -- append | compact | evolve | rebuild | refresh (gold)
+    operation   TEXT NOT NULL,          -- append | compact | rebuild | refresh (gold)
     summary     JSONB NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (dataset_id, snapshot_id)
@@ -60,7 +60,7 @@ CREATE INDEX IF NOT EXISTS data_files_live ON hl.data_files (dataset_id, partiti
     WHERE removed_snapshot IS NULL;
 
 -- Read leases: a running query holds its snapshot; GC never deletes files it references.
--- EXPLORE: leases vs retention-time-only GC (open decision). Measure both in E4.
+-- E4 compares leases with retention-time-only GC.
 CREATE TABLE IF NOT EXISTS hl.read_leases (
     lease_id    UUID PRIMARY KEY,
     dataset_id  INT REFERENCES hl.datasets,

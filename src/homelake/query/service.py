@@ -236,9 +236,9 @@ class QueryService:
     def sql(self, query: str, as_of: dict[str, int] | None = None):
         """Run a query and return an Arrow table.
 
-        Rewrite `FROM ds AS OF 42` -> pinned view (time travel in SQL).
-        Parse touched partitions (EXPLAIN / filter pushdown) and call
-        catalog.record_read() so compaction learns the workload.
+        `as_of` pins datasets to older snapshots ({"ds": 42}: time travel).
+        session() records a read of every partition of each referenced dataset
+        (per-partition tracking of what the query actually scanned is future work).
         """
         with self.session(as_of, referenced_names(query)) as con:
             return con.sql(query).to_arrow_table()  # drained before the session closes

@@ -1,3 +1,3 @@
 policy,budget_mb,hot_files,cold_files,hot_bins_done,cold_bins_done,hot_scan_before_ms,hot_scan_after_ms
-baseline,21,5000 -> 5000,5500 -> 1378,0,3,680.1,672.3
-workload,21,5000 -> 4,5500 -> 5500,4,0,676.0,55.1
+baseline,21,5000 -> 5000,5500 -> 1378,0,3,506.0,513.7
+workload,21,5000 -> 4,5500 -> 5500,4,0,517.4,33.1

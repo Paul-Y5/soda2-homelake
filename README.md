@@ -11,7 +11,7 @@ Adaptive SQL lakehouse for heterogeneous data sources: unified SQL, schema evolu
 - **Heterogeneous sources:** CSV, JSON, Parquet, Avro, ORC, XML, Excel, PDF, PostgreSQL, REST APIs, local folders or S3 (RustFS).
 - **Unified SQL:** one DuckDB query joins ingested datasets, federated (read-in-place) sources and the catalog itself (`hl.*`), with time travel (`--as-of`).
 - **Schema evolution:** changes are detected on ingest; compatible ones evolve the schema, breaking ones go to quarantine.
-- **Small-file compaction:** a middleware merges small Parquet files, prioritising the partitions queries actually read.
+- **Small-file compaction:** a middleware merges small Parquet files, prioritising the datasets queries actually read.
 - **Consistency:** every change is a snapshot in a PostgreSQL catalog; running queries keep their snapshot while compaction commits.
 
 Data flows through three layers: `bronze/` (raw copy of each item), `silver/` (typed Parquet, rebuildable from bronze) and `gold/` (curated tables materialized from SQL).
@@ -83,7 +83,7 @@ Each `[sources.<name>]` block in `homelake.toml` is one source:
 | `uri` | A glob (local or `s3://bucket/pattern`), a PostgreSQL DSN or a URL |
 | `mode` | `ingest` (copied to Parquet) or `federate` (read in place on every query) |
 | `dataset` | Target dataset (default: the source name); several sources can share one |
-| `options` | Connector options, e.g. `delim`, `tables`, `records_path`, `partition_by` |
+| `options` | Connector options, e.g. `delim`, `tables`, `records_path`, `record_tag` (required for XML), `sheet` (Excel), `time_column`, `partition_by` (ingest only) |
 
 `homelake source add` writes the block for you, guessing `kind` from the URI and checking a sample first.
 
@@ -91,14 +91,16 @@ Each `[sources.<name>]` block in `homelake.toml` is one source:
 
 ```
 src/homelake/
+  config.py     settings from environment variables
+  models.py     shared types (schemas, snapshots, data files, sources)
   connectors/   one connector per format
   schema/       schema change detection and policy
   ingestion/    bronze -> silver pipeline, source monitor
   catalog/      PostgreSQL transaction log (schema.sql)
   storage/      local folder or S3
-  query/        unified SQL over pinned snapshots, gold datasets
+  query/        unified SQL over pinned snapshots, gold datasets, lineage (`why`)
   compaction/   scorer, compactor, GC
-  platform/     CLI and Studio
+  platform/     CLI, Studio (studio.py, live.py), source declarations (sources.py)
 experiments/    E1–E4 and data generator
 tests/
 ```

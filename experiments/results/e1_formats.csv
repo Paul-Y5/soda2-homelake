@@ -1,2 +1,2 @@
-readings,sources,result_rows,same_result,federated_ms,ingested_ms,speedup,ingest_s,breakeven_queries,formats
-10000,9,40,True,224.0,138.6,1.6,0.5,6,json csv parquet postgres excel xml avro orc pdf
+readings,sources,result_rows,same_result,federated_ms,ingested_ms,speedup,ingest_s,breakeven_queries,repeats,formats
+10000,9,40,True,160.1,92.5,1.7,0.37,6,30,json csv parquet postgres excel xml avro orc pdf

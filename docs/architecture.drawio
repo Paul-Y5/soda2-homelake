@@ -1,96 +1,98 @@
-<mxfile host="drawio">
-  <diagram id="homelake-arch" name="HomeLake architecture">
-    <mxGraphModel dx="1000" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="900" pageHeight="800" math="0" shadow="0">
-      <root>
-        <mxCell id="0" />
-        <mxCell id="1" parent="0" />
-
-        <!-- Sources -->
-        <mxCell id="sources" value="&lt;b&gt;Sources&lt;/b&gt;&lt;br&gt;CSV · JSON · Parquet · Avro · ORC · XML · Excel · PDF&lt;br&gt;PostgreSQL · REST API · local folder or S3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;" vertex="1" parent="1">
-          <mxGeometry x="280" y="20" width="420" height="70" as="geometry" />
-        </mxCell>
-
-        <!-- Monitor -->
-        <mxCell id="monitor" value="&lt;b&gt;Monitor&lt;/b&gt;&lt;br&gt;polls sources for&lt;br&gt;new / changed items" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
-          <mxGeometry x="60" y="150" width="170" height="70" as="geometry" />
-        </mxCell>
-
-        <!-- Ingestion -->
-        <mxCell id="ingest" value="&lt;b&gt;Ingestion pipeline&lt;/b&gt;&lt;br&gt;connector → bronze copy →&lt;br&gt;schema inspector → staging" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
-          <mxGeometry x="330" y="150" width="210" height="70" as="geometry" />
-        </mxCell>
-
-        <!-- Catalog -->
-        <mxCell id="catalog" value="&lt;b&gt;Catalog (PostgreSQL)&lt;/b&gt;&lt;br&gt;datasets · sources · schema_versions · snapshots · data_files · quarantine · read_leases · partition_stats · lake" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
-          <mxGeometry x="60" y="290" width="720" height="70" as="geometry" />
-        </mxCell>
-
-        <!-- Query service -->
-        <mxCell id="query" value="&lt;b&gt;Query Service&lt;/b&gt;&lt;br&gt;DuckDB (httpfs, postgres, json…)&lt;br&gt;unified SQL over pinned snapshots,&lt;br&gt;federated sources and hl.*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-          <mxGeometry x="60" y="440" width="250" height="90" as="geometry" />
-        </mxCell>
-
-        <!-- Compactor -->
-        <mxCell id="compactor" value="&lt;b&gt;Compactor middleware&lt;/b&gt;&lt;br&gt;score (small files × reads) → bin-pack →&lt;br&gt;write → commit → GC later" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
-          <mxGeometry x="440" y="440" width="250" height="90" as="geometry" />
-        </mxCell>
-
-        <!-- RustFS container -->
-        <mxCell id="rustfs" value="&lt;b&gt;Lake storage: local folder or RustFS (S3 API)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;verticalAlign=top;" vertex="1" parent="1">
-          <mxGeometry x="60" y="600" width="720" height="130" as="geometry" />
-        </mxCell>
-        <mxCell id="bronze" value="&lt;b&gt;bronze/&lt;/b&gt;&lt;br&gt;raw files, original format, immutable" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
-          <mxGeometry x="80" y="640" width="220" height="70" as="geometry" />
-        </mxCell>
-        <mxCell id="silver" value="&lt;b&gt;silver/&lt;/b&gt;&lt;br&gt;typed Parquet, partitioned,&lt;br&gt;compacted, rebuilt from bronze" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;" vertex="1" parent="1">
-          <mxGeometry x="310" y="640" width="220" height="70" as="geometry" />
-        </mxCell>
-        <mxCell id="gold" value="&lt;b&gt;gold/&lt;/b&gt;&lt;br&gt;tables materialized from SQL&lt;br&gt;(homelake gold)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
-          <mxGeometry x="540" y="640" width="220" height="70" as="geometry" />
-        </mxCell>
-
-        <!-- Edges -->
-        <mxCell id="e1" value="poll" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;endArrow=block;exitX=0;exitY=0.3;entryX=0.5;entryY=0;" edge="1" parent="1" source="sources" target="monitor">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e2" value="trigger" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" edge="1" parent="1" source="monitor" target="ingest">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e3" value="copy raw item" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;exitX=0.155;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="sources" target="ingest">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e4" value="commit snapshot (atomic)" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.45;entryY=0;" edge="1" parent="1" source="ingest" target="catalog">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e5" value="write bronze, then silver (staging)" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;exitX=1;exitY=0.5;entryX=1;entryY=0.3;" edge="1" parent="1" source="ingest" target="rustfs">
-          <mxGeometry x="0.15" relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="830" y="185" />
-              <mxPoint x="830" y="639" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e6" value="federate (read in place)" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;endArrow=block;exitX=0;exitY=0.8;entryX=0;entryY=0.5;" edge="1" parent="1" source="sources" target="query">
-          <mxGeometry x="0.55" relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="20" y="76" />
-              <mxPoint x="20" y="480" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e7" value="pin snapshot + read lease" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=0;entryX=0.174;entryY=1;" edge="1" parent="1" source="query" target="catalog">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e8" value="commit new snapshot (CAS)&lt;br&gt;check leases before GC" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=0;entryX=0.701;entryY=1;" edge="1" parent="1" source="compactor" target="catalog">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e9" value="read silver · write gold" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.174;entryY=0;" edge="1" parent="1" source="query" target="rustfs">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e10" value="read small / write compacted" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=1;entryX=0.701;entryY=0;" edge="1" parent="1" source="compactor" target="rustfs">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-      </root>
-    </mxGraphModel>
-  </diagram>
+<mxfile host="65bd71144e">
+    <diagram id="homelake-arch" name="HomeLake architecture">
+        <mxGraphModel dx="1597" dy="498" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="900" pageHeight="820" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="frontends" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6e6e6;strokeColor=#4d4d4d;fontSize=12;" value="&lt;b&gt;Front-ends&lt;/b&gt;&lt;br&gt;CLI (homelake &amp;lt;command&amp;gt;)/Studio&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;drive every component below&lt;/font&gt;" vertex="1">
+                    <mxGeometry height="70" width="200" x="40" y="20" as="geometry"/>
+                </mxCell>
+                <mxCell id="sources" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" value="&lt;b&gt;Sources&lt;/b&gt;&lt;br&gt;CSV · JSON · Parquet · Avro · ORC · XML · Excel · PDF&lt;br&gt;PostgreSQL · REST API · local folder or S3 (declared in homelake.toml)" vertex="1">
+                    <mxGeometry height="70" width="560" x="280" y="20" as="geometry"/>
+                </mxCell>
+                <mxCell id="monitor" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" value="&lt;b&gt;Monitor&lt;/b&gt;&lt;br&gt;polls ingest sources&lt;br&gt;(files 10 s, APIs 300 s)" vertex="1">
+                    <mxGeometry height="90" width="180" x="40" y="150" as="geometry"/>
+                </mxCell>
+                <mxCell id="ingest" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" value="&lt;b&gt;Ingestion pipeline&lt;/b&gt;&lt;div style=&quot;text-align:left&quot;&gt;1. connector: read item, copy to bronze&lt;br&gt;2. schema inspector: read back, compare&lt;br&gt;3. policy: accept · evolve (new version) · &lt;i&gt;quarantine&lt;/i&gt;&lt;/div&gt;&lt;font style=&quot;font-size:10px&quot;&gt;breaking items go to hl.quarantine; nothing is committed&lt;/font&gt;" vertex="1">
+                    <mxGeometry height="90" width="420" x="300" y="150" as="geometry"/>
+                </mxCell>
+                <mxCell id="catalog" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" value="&lt;b&gt;Catalog (PostgreSQL, schema hl): the transaction log&lt;/b&gt;&lt;br&gt;datasets · schema_versions · snapshots · data_files · quarantine · read_leases · partition_stats · sources (watermarks) · lake" vertex="1">
+                    <mxGeometry height="70" width="800" x="40" y="300" as="geometry"/>
+                </mxCell>
+                <mxCell id="query" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" value="&lt;b&gt;Query Service&lt;/b&gt; (DuckDB)&lt;br&gt;views over pinned snapshots,&lt;br&gt;federated sources and hl.*&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;time travel (--as-of) · gold · lineage (why)&lt;/font&gt;" vertex="1">
+                    <mxGeometry height="100" width="250" x="40" y="450" as="geometry"/>
+                </mxCell>
+                <mxCell id="compactor" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" value="&lt;b&gt;Compactor&lt;/b&gt; (middleware)&lt;div style=&quot;text-align:left&quot;&gt;1. score: small files × reads&lt;br&gt;2. bin-pack within byte budget&lt;br&gt;3. write to silver/&lt;br&gt;4. commit (CAS, rebase on conflict)&lt;/div&gt;" vertex="1">
+                    <mxGeometry height="100" width="250" x="340" y="450" as="geometry"/>
+                </mxCell>
+                <mxCell id="gc" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" value="&lt;b&gt;Garbage collector&lt;/b&gt;&lt;br&gt;removed files: after retention,&lt;br&gt;only if no lease pins them&lt;br&gt;orphans: after 1 h · never bronze" vertex="1">
+                    <mxGeometry height="100" width="200" x="640" y="450" as="geometry"/>
+                </mxCell>
+                <mxCell id="storage" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;verticalAlign=top;fontSize=12;" value="&lt;b&gt;Lake storage: local folder or RustFS (S3 API), immutable files named by UUID&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="150" width="800" x="40" y="630" as="geometry"/>
+                </mxCell>
+                <mxCell id="bronze" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" value="&lt;b&gt;bronze/&lt;/b&gt;&lt;br&gt;raw items, original format" vertex="1">
+                    <mxGeometry height="70" width="200" x="60" y="680" as="geometry"/>
+                </mxCell>
+                <mxCell id="silver" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontSize=12;" value="&lt;b&gt;silver/&lt;/b&gt;&lt;br&gt;typed Parquet, partitioned,&lt;br&gt;compacted" vertex="1">
+                    <mxGeometry height="70" width="200" x="340" y="680" as="geometry"/>
+                </mxCell>
+                <mxCell id="gold" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" value="&lt;b&gt;gold/&lt;/b&gt;&lt;br&gt;tables materialized from SQL" vertex="1">
+                    <mxGeometry height="70" width="200" x="620" y="680" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-trigger" edge="1" parent="1" source="monitor" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.5;entryX=0;entryY=0.5;fontSize=11;labelBackgroundColor=none;" target="ingest" value="new or&lt;br&gt;changed item">
+                    <mxGeometry relative="1" as="geometry">
+                        <mxPoint y="-20" as="offset"/>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e-read" edge="1" parent="1" source="sources" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.4107;exitY=1;entryX=0.5;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="ingest" value="read item">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-commit" edge="1" parent="1" source="ingest" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.5875;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="catalog" value="commit snapshot (atomic)">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-write" edge="1" parent="1" source="ingest" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.5;entryX=1;entryY=0.25;fontSize=11;labelBackgroundColor=#ffffff;" target="storage" value="write bronze copy,&lt;br&gt;then silver files">
+                    <mxGeometry relative="1" x="-0.4201" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="880" y="195"/>
+                            <mxPoint x="880" y="667.5"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e-federate" edge="1" parent="1" source="sources" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;endArrow=block;exitX=0.05;exitY=1;entryX=0;entryY=0.5;fontSize=11;labelBackgroundColor=#ffffff;" target="query" value="federate (read in place)">
+                    <mxGeometry relative="1" x="0.3" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="308" y="120"/>
+                            <mxPoint x="20" y="120"/>
+                            <mxPoint x="20" y="500"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e-pin" edge="1" parent="1" source="query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=0;entryX=0.15625;entryY=1;fontSize=11;labelBackgroundColor=#ffffff;" target="catalog" value="pin snapshot + lease&lt;br&gt;record reads">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-score" edge="1" parent="1" source="compactor" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=0;entryX=0.53125;entryY=1;fontSize=11;labelBackgroundColor=#ffffff;" target="catalog" value="reads for score&lt;br&gt;commit (CAS)">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-leases" edge="1" parent="1" source="catalog" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.875;exitY=1;entryX=0.5;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="gc" value="removed files,&lt;br&gt;live leases">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-qread" edge="1" parent="1" source="query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.15625;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="storage" value="read silver&lt;br&gt;write gold">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-crw" edge="1" parent="1" source="compactor" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;startArrow=block;exitX=0.5;exitY=1;entryX=0.53125;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="storage" value="read small&lt;br&gt;write compacted">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-delete" edge="1" parent="1" source="gc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.875;entryY=0;fontSize=11;labelBackgroundColor=#ffffff;" target="storage" value="delete">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-rebuild" edge="1" parent="1" source="bronze" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;fontSize=11;labelBackgroundColor=#f8cecc;" target="silver" value="rebuild">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e-materialize" edge="1" parent="1" source="silver" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;fontSize=11;labelBackgroundColor=#f8cecc;" target="gold" value="gold SQL">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
 </mxfile>

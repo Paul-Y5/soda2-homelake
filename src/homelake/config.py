@@ -1,4 +1,4 @@
-"""Runtime settings, read from environment variables (.env.example)."""
+"""Runtime settings, read from environment variables (see docker-compose.yml)."""
 
 from __future__ import annotations
 

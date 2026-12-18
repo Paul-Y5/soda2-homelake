@@ -233,7 +233,7 @@ class Catalog:
         """Files visible at `snapshot_id` (default: current).
 
         Passing an older id gives time travel for free
-        (`SELECT ... AS OF <snapshot>` in the platform).
+        (`homelake sql --as-of DATASET=SNAPSHOT`, the Studio "As of" box).
         """
         with self._tx() as cur:
             cur.execute(
@@ -288,10 +288,9 @@ class Catalog:
             INSERT hl.snapshots, INSERT hl.data_files (add),
             UPDATE hl.data_files SET removed_snapshot = base + 1 WHERE path IN remove
 
-        Compaction commits must not conflict with appends that
-        touched *other* partitions. EXPLORE: rebase instead of fail — if the
-        concurrent commit only added files and none of `remove` was removed,
-        re-apply on top of the new snapshot (Iceberg-style conflict resolution).
+        Raises CommitConflict if `base` is no longer current. Callers that only
+        add files, or whose `remove` files are all still live, rebase and retry
+        (see compactor._commit).
         """
         remove = list(dict.fromkeys(remove))  # duplicates would fake a conflict below
         with self._tx() as cur:
