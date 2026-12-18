@@ -510,9 +510,13 @@ def cmd_gold(args) -> int:
     catalog, _ = _open()
     names = gold.gold_datasets(catalog)
     if args.stale:
-        todo = [n for n in names if gold.stale(catalog, n)]
-        for name in todo:
-            _gold_build(args, name, None)
+        # Dependencies first; each is checked right before its turn, so a gold dataset
+        # over one refreshed in this pass is seen as stale too.
+        todo = []
+        for name in gold.refresh_order(catalog, names):
+            if gold.stale(catalog, name):
+                _gold_build(args, name, None)
+                todo.append(name)
         if not todo:
             print("every gold dataset is up to date")
         return 0
